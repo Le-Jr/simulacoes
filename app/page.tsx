@@ -1,6 +1,13 @@
 import SimCard from "@/components/SimCard";
 
-const simulations = [
+type Simulation = {
+  title: string;
+  description: string;
+  href: string;
+  badge?: string;
+};
+
+const simulations: Simulation[] = [
   {
     title: "Partículas",
     description: "Pequenas regras criam movimentos surpreendentes.",
@@ -10,16 +17,19 @@ const simulations = [
     title: "O ar empurra",
     description: "Descubra como o ar exerce pressão em todas as direções.",
     href: "/gas-pressure",
+    badge: "em breve",
   },
   {
     title: "Queda e lançamento",
     description: "Explore o que acontece quando a gravidade entra em cena.",
     href: "/free-fall",
+    badge: "em breve",
   },
   {
     title: "Ondas e som",
     description: "Acompanhe ondas e entenda como o som se propaga.",
     href: "/sound-waves",
+    badge: "em breve",
   },
 ];
 
