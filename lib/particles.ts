@@ -33,6 +33,9 @@ export const HEAT_PER_TIME = 0.15;
 export const COOL_PER_TIME = 0.06;
 export const MIN_TEMPERATURE = 0.01;
 export const TEMP_SCALE = 2;
+export const MIN_ATTRACTION = 0.6;
+export const MAX_ATTRACTION = 1.5;
+export const ATTRACTION_STEP = 0.05;
 
 const SIGMA = 1;
 const EPSILON = 1;
@@ -60,16 +63,18 @@ function ljForce(r: number): number {
 const POTENTIAL_AT_CUTOFF = ljPotential(CUTOFF);
 const FORCE_AT_CUTOFF = ljForce(CUTOFF);
 
-export function pairPotential(r: number): number {
+export function pairPotential(r: number, epsilon = 1): number {
   if (r >= CUTOFF) return 0;
   const distance = Math.max(r, MIN_DISTANCE);
-  return ljPotential(distance) - POTENTIAL_AT_CUTOFF + FORCE_AT_CUTOFF * (distance - CUTOFF);
+  return epsilon * (
+    ljPotential(distance) - POTENTIAL_AT_CUTOFF + FORCE_AT_CUTOFF * (distance - CUTOFF)
+  );
 }
 
-export function pairForce(r: number): number {
+export function pairForce(r: number, epsilon = 1): number {
   if (r >= CUTOFF) return 0;
   const distance = Math.max(r, MIN_DISTANCE);
-  return ljForce(distance) - FORCE_AT_CUTOFF;
+  return epsilon * (ljForce(distance) - FORCE_AT_CUTOFF);
 }
 
 function gaussian(random: () => number): number {
@@ -82,6 +87,7 @@ export function createSystem(
   width = BOX_WIDTH,
   height = BOX_HEIGHT,
   random: () => number = Math.random,
+  epsilon = 1,
 ): System {
   const particles: Particle[] = [];
   const velocityScale = Math.sqrt(INITIAL_TEMPERATURE);
@@ -120,7 +126,7 @@ export function createSystem(
     width,
     height,
     sigma: SIGMA,
-    epsilon: EPSILON,
+    epsilon,
     cutoff: CUTOFF,
     cellWidth: width / cellsX,
     cellHeight: height / cellsY,
@@ -133,7 +139,7 @@ export function createSystem(
 }
 
 function computeForces(system: System): number {
-  const { particles, grid, fx, fy, cellsX, cellsY, cellWidth, cellHeight, cutoff } = system;
+  const { particles, grid, fx, fy, cellsX, cellsY, cellWidth, cellHeight, cutoff, epsilon } = system;
   fx.fill(0);
   fy.fill(0);
 
@@ -165,14 +171,14 @@ function computeForces(system: System): number {
               const distanceSquared = dx * dx + dy * dy;
               if (distanceSquared >= cutoff * cutoff) continue;
               const r = Math.max(Math.sqrt(distanceSquared), MIN_DISTANCE);
-              const magnitude = Math.min(pairForce(r), MAX_FORCE) / r;
+              const magnitude = Math.min(pairForce(r, epsilon), MAX_FORCE) / r;
               const forceX = magnitude * dx;
               const forceY = magnitude * dy;
               fx[i] += forceX;
               fy[i] += forceY;
               fx[j] -= forceX;
               fy[j] -= forceY;
-              potential += pairPotential(r);
+              potential += pairPotential(r, epsilon);
             }
           }
         }

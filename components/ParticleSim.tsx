@@ -1,10 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import TempGraph, { type GraphSample } from "@/components/TempGraph";
 import {
+  ATTRACTION_STEP,
   BOX_HEIGHT,
   BOX_WIDTH,
   DT,
+  HEAT_PER_TIME,
+  MAX_ATTRACTION,
+  MIN_ATTRACTION,
   TEMP_SCALE,
   createSystem,
   meanTemperature,
@@ -61,6 +66,10 @@ const energyFormat = new Intl.NumberFormat("pt-BR", {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
 });
+const attractionFormat = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
 function draw(ctx: CanvasRenderingContext2D, system: System): void {
   ctx.fillStyle = "#071A14";
@@ -106,8 +115,12 @@ export default function ParticleSim() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const systemRef = useRef<System | null>(null);
   const modeRef = useRef<Mode>("off");
+  const attractionRef = useRef(1);
   const [mode, setMode] = useState<Mode>("off");
+  const [attraction, setAttraction] = useState(1);
   const [panel, setPanel] = useState({ temperature: 0, energy: 0 });
+  const [graphSamples, setGraphSamples] = useState<GraphSample[]>([]);
+  const energySuppliedRef = useRef(0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -121,6 +134,8 @@ export default function ParticleSim() {
 
     const system = createSystem();
     systemRef.current = system;
+    energySuppliedRef.current = 0;
+    setGraphSamples([]);
 
     let frameId = 0;
     let previous = performance.now();
@@ -134,6 +149,9 @@ export default function ParticleSim() {
 
       let steps = 0;
       while (accumulator >= 1 && steps < MAX_STEPS_PER_FRAME) {
+        if (modeRef.current === "heat") {
+          energySuppliedRef.current += system.particles.length * HEAT_PER_TIME * DT;
+        }
         step(system, DT, modeRef.current);
         accumulator -= 1;
         steps += 1;
@@ -143,7 +161,15 @@ export default function ParticleSim() {
       draw(ctx, system);
       if (now - lastPanelUpdate >= PANEL_INTERVAL_MS) {
         lastPanelUpdate = now;
-        setPanel({ temperature: meanTemperature(system), energy: totalEnergy(system) });
+        const temperature = meanTemperature(system);
+        const energy = totalEnergy(system);
+        setPanel({ temperature, energy });
+        if (modeRef.current === "heat") {
+          setGraphSamples((previous) => [
+            ...previous,
+            { energy: energySuppliedRef.current, temperature },
+          ]);
+        }
       }
 
       frameId = requestAnimationFrame(frame);
@@ -162,17 +188,32 @@ export default function ParticleSim() {
     setMode(selected);
   };
 
+  const clearGraph = () => {
+    energySuppliedRef.current = 0;
+    setGraphSamples([]);
+  };
+
+  const changeAttraction = (value: number) => {
+    attractionRef.current = value;
+    setAttraction(value);
+    if (systemRef.current) systemRef.current.epsilon = value;
+    clearGraph();
+  };
+
   const thermometerPercent = Math.max(0, Math.min(100, (panel.temperature / TEMP_SCALE) * 100));
 
   return (
     <section className="mt-8 grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
-      <div className="card-glow rounded-xl border border-primary/30 bg-surface/50 p-3 sm:p-4">
-        <canvas
-          ref={canvasRef}
-          role="img"
-          aria-label="Caixa com 200 partículas em movimento"
-          className="block h-auto w-full rounded-lg"
-        />
+      <div className="flex flex-col gap-5">
+        <div className="card-glow rounded-xl border border-primary/30 bg-surface/50 p-3 sm:p-4">
+          <canvas
+            ref={canvasRef}
+            role="img"
+            aria-label="Caixa com partículas em movimento"
+            className="block h-auto w-full rounded-lg"
+          />
+        </div>
+        <TempGraph samples={graphSamples} onClear={clearGraph} />
       </div>
 
       <div className="flex flex-col gap-5">
@@ -201,6 +242,28 @@ export default function ParticleSim() {
           <p className="mt-3 font-mono text-xs text-foreground/60">
             Clique de novo para desligar<span className="cursor-blink">_</span>
           </p>
+          <div className="mt-5 border-t border-primary/20 pt-4">
+            <label
+              htmlFor="attraction"
+              className="flex items-baseline justify-between gap-3 font-mono text-xs uppercase tracking-widest text-foreground/70"
+            >
+              <span>Força de atração</span>
+              <span className="text-primary">{attractionFormat.format(attraction)}×</span>
+            </label>
+            <input
+              id="attraction"
+              type="range"
+              min={MIN_ATTRACTION}
+              max={MAX_ATTRACTION}
+              step={ATTRACTION_STEP}
+              value={attraction}
+              onChange={(event) => changeAttraction(Number(event.target.value))}
+              className="mt-3 w-full accent-primary"
+            />
+            <p className="mt-2 font-mono text-xs text-foreground/60">
+              Mover o controle limpa o gráfico<span className="cursor-blink">_</span>
+            </p>
+          </div>
         </div>
 
         <div className="card-glow rounded-xl border border-primary/30 bg-surface/50 p-5">
