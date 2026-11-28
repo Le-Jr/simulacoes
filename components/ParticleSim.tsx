@@ -14,6 +14,7 @@ import {
   createSystem,
   meanLiquidTemperature,
   meanTemperature,
+  setGiant,
   step,
   totalEnergy,
   type Mode,
@@ -31,8 +32,8 @@ const BOX_PIXEL_WIDTH = BOX_WIDTH * VIEW_SCALE;
 const BOX_PIXEL_HEIGHT = BOX_HEIGHT * VIEW_SCALE;
 const VIEW_OFFSET_X = (CANVAS_WIDTH - BOX_PIXEL_WIDTH) / 2;
 const VIEW_OFFSET_Y = (CANVAS_HEIGHT - BOX_PIXEL_HEIGHT) / 2;
-const PARTICLE_PIXEL_RADIUS = 0.44 * VIEW_SCALE;
 const STEPS_PER_SECOND = 240;
+const SLOW_MOTION_FACTOR = 0.25;
 const MAX_STEPS_PER_FRAME = 8;
 const PANEL_INTERVAL_MS = 100;
 const SPEED_SCALE = 1.8;
@@ -73,20 +74,6 @@ function createSpeedRamp(steps: number): string[] {
   });
 }
 
-const SPEED_RAMP = createSpeedRamp(24);
-const temperatureFormat = new Intl.NumberFormat("pt-BR", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-const energyFormat = new Intl.NumberFormat("pt-BR", {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-});
-const attractionFormat = new Intl.NumberFormat("pt-BR", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
 function draw(ctx: CanvasRenderingContext2D, system: System): void {
   ctx.fillStyle = "#071A14";
   ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
@@ -100,7 +87,7 @@ function draw(ctx: CanvasRenderingContext2D, system: System): void {
     BOX_PIXEL_HEIGHT - 2,
   );
 
-  for (const particle of system.particles) {
+  system.particles.forEach((particle, index) => {
     const speed = Math.hypot(particle.vx, particle.vy);
     const colorIndex = Math.min(
       SPEED_RAMP.length - 1,
@@ -111,12 +98,17 @@ function draw(ctx: CanvasRenderingContext2D, system: System): void {
     ctx.arc(
       VIEW_OFFSET_X + particle.x * VIEW_SCALE,
       VIEW_OFFSET_Y + particle.y * VIEW_SCALE,
-      PARTICLE_PIXEL_RADIUS,
+      particle.radius * VIEW_SCALE,
       0,
       Math.PI * 2,
     );
     ctx.fill();
-  }
+    if (index === system.giantIndex) {
+      ctx.strokeStyle = "rgba(245, 247, 239, 0.85)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  });
 }
 
 function buttonClass(active: boolean): string {
@@ -138,15 +130,35 @@ function Reading({ label, value, accent = false }: ReadingProps) {
   );
 }
 
+const SPEED_RAMP = createSpeedRamp(24);
+const temperatureFormat = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+const energyFormat = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+const attractionFormat = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 export default function ParticleSim() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const systemRef = useRef<System | null>(null);
   const modeRef = useRef<Mode>("off");
   const windRef = useRef(false);
   const attractionRef = useRef(1);
+  const pausedRef = useRef(false);
+  const slowMotionRef = useRef(false);
+  const giantRef = useRef(false);
   const [mode, setMode] = useState<Mode>("off");
   const [wind, setWind] = useState(false);
   const [attraction, setAttraction] = useState(1);
+  const [paused, setPaused] = useState(false);
+  const [slowMotion, setSlowMotion] = useState(false);
+  const [giant, setGiantEnabled] = useState(false);
   const [panel, setPanel] = useState<Panel>({
     temperature: 0,
     liquidTemperature: 0,
@@ -181,18 +193,26 @@ export default function ParticleSim() {
     const frame = (now: number) => {
       const elapsed = Math.min((now - previous) / 1000, 0.05);
       previous = now;
-      accumulator += elapsed * STEPS_PER_SECOND;
+      let stepped = false;
 
-      let steps = 0;
-      while (accumulator >= 1 && steps < MAX_STEPS_PER_FRAME) {
-        if (modeRef.current === "heat") {
-          energySuppliedRef.current += system.particles.length * HEAT_PER_TIME * DT;
+      if (!pausedRef.current) {
+        const stepsPerSecond = slowMotionRef.current
+          ? STEPS_PER_SECOND * SLOW_MOTION_FACTOR
+          : STEPS_PER_SECOND;
+        accumulator += elapsed * stepsPerSecond;
+
+        let steps = 0;
+        while (accumulator >= 1 && steps < MAX_STEPS_PER_FRAME) {
+          if (modeRef.current === "heat") {
+            energySuppliedRef.current += system.particles.length * HEAT_PER_TIME * DT;
+          }
+          step(system, DT, modeRef.current, windRef.current);
+          accumulator -= 1;
+          steps += 1;
+          stepped = true;
         }
-        step(system, DT, modeRef.current, windRef.current);
-        accumulator -= 1;
-        steps += 1;
+        if (accumulator > MAX_STEPS_PER_FRAME) accumulator = 0;
       }
-      if (accumulator > MAX_STEPS_PER_FRAME) accumulator = 0;
 
       draw(ctx, system);
       if (now - lastPanelUpdate >= PANEL_INTERVAL_MS) {
@@ -207,7 +227,7 @@ export default function ParticleSim() {
           evaporated: system.evaporated,
           removed: system.removedByWind,
         });
-        if (modeRef.current === "heat") {
+        if (stepped && modeRef.current === "heat") {
           setGraphSamples((previous) => [
             ...previous,
             { energy: energySuppliedRef.current, temperature },
@@ -225,7 +245,7 @@ export default function ParticleSim() {
     };
   }, []);
 
-  const selectMode = (next: "heat" | "cool") => {
+  const selectMode = (next: Exclude<Mode, "off">) => {
     const selected: Mode = modeRef.current === next ? "off" : next;
     modeRef.current = selected;
     setMode(selected);
@@ -234,6 +254,26 @@ export default function ParticleSim() {
   const clearGraph = () => {
     energySuppliedRef.current = 0;
     setGraphSamples([]);
+  };
+
+  const togglePaused = () => {
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    setPaused(next);
+  };
+
+  const toggleSlowMotion = () => {
+    const next = !slowMotionRef.current;
+    slowMotionRef.current = next;
+    setSlowMotion(next);
+  };
+
+  const toggleGiantParticle = () => {
+    const next = !giantRef.current;
+    giantRef.current = next;
+    setGiantEnabled(next);
+    if (systemRef.current) setGiant(systemRef.current, next);
+    clearGraph();
   };
 
   const toggleWind = () => {
@@ -270,7 +310,7 @@ export default function ParticleSim() {
           <h2 className="font-mono text-sm tracking-widest text-secondary">
             <span className="text-primary">&gt;_</span> Controles
           </h2>
-          <div className="mt-4 flex gap-3">
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
             <button
               type="button"
               onClick={() => selectMode("heat")}
@@ -287,15 +327,53 @@ export default function ParticleSim() {
             >
               &gt;_ Esfriar
             </button>
+            <button
+              type="button"
+              onClick={() => selectMode("fastCool")}
+              aria-pressed={mode === "fastCool"}
+              className={buttonClass(mode === "fastCool")}
+            >
+              &gt;_ Esfriar rápido
+            </button>
           </div>
           <p className="mt-3 font-mono text-xs text-foreground/60">
             Clique de novo para desligar<span className="cursor-blink">_</span>
           </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={togglePaused}
+              aria-pressed={paused}
+              className={buttonClass(paused)}
+            >
+              &gt;_ {paused ? "Continuar" : "Pausar"}
+            </button>
+            <button
+              type="button"
+              onClick={toggleSlowMotion}
+              aria-pressed={slowMotion}
+              className={buttonClass(slowMotion)}
+            >
+              &gt;_ Câmera lenta <span className="text-foreground/50">0,25×</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={toggleGiantParticle}
+            aria-pressed={giant}
+            className={`mt-3 w-full rounded-lg border px-3 py-3 font-mono text-xs tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm ${
+              giant
+                ? "border-primary bg-primary/15 text-primary"
+                : "border-primary/35 bg-background/40 text-foreground/75 hover:border-secondary hover:text-secondary"
+            }`}
+          >
+            &gt;_ Partícula gigante
+          </button>
           <button
             type="button"
             onClick={toggleWind}
             aria-pressed={wind}
-            className={`mt-4 w-full rounded-lg border px-3 py-3 font-mono text-xs tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm ${
+            className={`mt-3 w-full rounded-lg border px-3 py-3 font-mono text-xs tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm ${
               wind
                 ? "border-primary bg-primary/15 text-primary"
                 : "border-primary/35 bg-background/40 text-foreground/75 hover:border-secondary hover:text-secondary"

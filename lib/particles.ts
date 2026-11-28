@@ -1,4 +1,4 @@
-export type Mode = "off" | "heat" | "cool";
+export type Mode = "off" | "heat" | "cool" | "fastCool";
 
 export type Particle = {
   x: number;
@@ -27,6 +27,7 @@ export type System = {
   closeNeighborCounts: Uint8Array;
   vapor: Uint8Array;
   previousVapor: Uint8Array;
+  giantIndex: number;
   vaporCount: number;
   evaporated: number;
   removedByWind: number;
@@ -38,52 +39,57 @@ export const BOX_HEIGHT = 22;
 export const DT = 0.004;
 export const HEAT_PER_TIME = 0.15;
 export const COOL_PER_TIME = 0.06;
+export const FAST_COOL_PER_TIME = 2;
 export const MIN_TEMPERATURE = 0.01;
 export const TEMP_SCALE = 2;
 export const MIN_ATTRACTION = 0.6;
 export const MAX_ATTRACTION = 1.5;
 export const ATTRACTION_STEP = 0.05;
+export const GIANT_RADIUS_FACTOR = 8;
+export const GIANT_MASS_FACTOR = 50;
 
 const SIGMA = 1;
 const EPSILON = 1;
-const CUTOFF = 2.5 * SIGMA;
-const MIN_DISTANCE = 0.85 * SIGMA;
+const CUTOFF_FACTOR = 2.5;
+const MIN_DISTANCE_FACTOR = 0.85;
 const MAX_FORCE = 250;
-const VAPOR_NEIGHBOR_RADIUS = 1.2 * SIGMA;
-const VAPOR_NEIGHBOR_RADIUS_SQUARED = VAPOR_NEIGHBOR_RADIUS * VAPOR_NEIGHBOR_RADIUS;
+const VAPOR_NEIGHBOR_RADIUS_FACTOR = 1.2;
 const LATTICE_SPACING = 2 ** (1 / 6) * SIGMA;
 const ROW_SPACING = (LATTICE_SPACING * Math.sqrt(3)) / 2;
 const WALL_PADDING = 0.6;
 const INITIAL_TEMPERATURE = 0.9;
 const COLUMNS = 14;
 
-function ljPotential(r: number): number {
-  const sr2 = (SIGMA * SIGMA) / (r * r);
+function ljPotential(r: number, sigma: number): number {
+  const sr2 = (sigma * sigma) / (r * r);
   const sr6 = sr2 * sr2 * sr2;
   return 4 * EPSILON * (sr6 * sr6 - sr6);
 }
 
-function ljForce(r: number): number {
-  const sr2 = (SIGMA * SIGMA) / (r * r);
+function ljForce(r: number, sigma: number): number {
+  const sr2 = (sigma * sigma) / (r * r);
   const sr6 = sr2 * sr2 * sr2;
   return ((24 * EPSILON) / r) * (2 * sr6 * sr6 - sr6);
 }
 
-const POTENTIAL_AT_CUTOFF = ljPotential(CUTOFF);
-const FORCE_AT_CUTOFF = ljForce(CUTOFF);
+const POTENTIAL_AT_CUTOFF = ljPotential(CUTOFF_FACTOR * SIGMA, SIGMA);
+const FORCE_AT_CUTOFF = ljForce(CUTOFF_FACTOR * SIGMA, SIGMA);
 
-export function pairPotential(r: number, epsilon = 1): number {
-  if (r >= CUTOFF) return 0;
-  const distance = Math.max(r, MIN_DISTANCE);
+export function pairPotential(r: number, epsilon = 1, sigma = SIGMA): number {
+  const cutoff = CUTOFF_FACTOR * sigma;
+  if (r >= cutoff) return 0;
+  const distance = Math.max(r, MIN_DISTANCE_FACTOR * sigma);
   return epsilon * (
-    ljPotential(distance) - POTENTIAL_AT_CUTOFF + FORCE_AT_CUTOFF * (distance - CUTOFF)
+    ljPotential(distance, sigma) - POTENTIAL_AT_CUTOFF +
+    (FORCE_AT_CUTOFF / sigma) * (distance - cutoff)
   );
 }
 
-export function pairForce(r: number, epsilon = 1): number {
-  if (r >= CUTOFF) return 0;
-  const distance = Math.max(r, MIN_DISTANCE);
-  return epsilon * (ljForce(distance) - FORCE_AT_CUTOFF);
+export function pairForce(r: number, epsilon = 1, sigma = SIGMA): number {
+  const cutoff = CUTOFF_FACTOR * sigma;
+  if (r >= cutoff) return 0;
+  const distance = Math.max(r, MIN_DISTANCE_FACTOR * sigma);
+  return epsilon * (ljForce(distance, sigma) - FORCE_AT_CUTOFF / sigma);
 }
 
 function gaussian(random: () => number): number {
@@ -129,8 +135,9 @@ export function createSystem(
     particle.vy -= meanVy;
   }
 
-  const cellsX = Math.max(1, Math.floor(width / CUTOFF));
-  const cellsY = Math.max(1, Math.floor(height / CUTOFF));
+  const cutoff = CUTOFF_FACTOR * SIGMA;
+  const cellsX = Math.max(1, Math.floor(width / cutoff));
+  const cellsY = Math.max(1, Math.floor(height / cutoff));
 
   return {
     particles,
@@ -138,7 +145,7 @@ export function createSystem(
     height,
     sigma: SIGMA,
     epsilon,
-    cutoff: CUTOFF,
+    cutoff,
     freeSurfaceY,
     cellWidth: width / cellsX,
     cellHeight: height / cellsY,
@@ -150,6 +157,7 @@ export function createSystem(
     closeNeighborCounts: new Uint8Array(count),
     vapor: new Uint8Array(count),
     previousVapor: new Uint8Array(count),
+    giantIndex: -1,
     vaporCount: 0,
     evaporated: 0,
     removedByWind: 0,
@@ -169,8 +177,8 @@ function computeForces(system: System): number {
     cellsY,
     cellWidth,
     cellHeight,
-    cutoff,
     epsilon,
+    giantIndex,
   } = system;
   fx.fill(0);
   fy.fill(0);
@@ -184,11 +192,34 @@ function computeForces(system: System): number {
   }
 
   let potential = 0;
+  const addPair = (i: number, j: number, pairSigma: number): void => {
+    const dx = particles[i].x - particles[j].x;
+    const dy = particles[i].y - particles[j].y;
+    const distanceSquared = dx * dx + dy * dy;
+    const cutoff = CUTOFF_FACTOR * pairSigma;
+    if (distanceSquared >= cutoff * cutoff) return;
+    const neighborRadius = VAPOR_NEIGHBOR_RADIUS_FACTOR * pairSigma;
+    if (distanceSquared < neighborRadius * neighborRadius) {
+      closeNeighborCounts[i] += 1;
+      closeNeighborCounts[j] += 1;
+    }
+    const r = Math.max(Math.sqrt(distanceSquared), MIN_DISTANCE_FACTOR * pairSigma);
+    const magnitude = Math.min(pairForce(r, epsilon, pairSigma), MAX_FORCE) / r;
+    const forceX = magnitude * dx;
+    const forceY = magnitude * dy;
+    fx[i] += forceX;
+    fy[i] += forceY;
+    fx[j] -= forceX;
+    fy[j] -= forceY;
+    potential += pairPotential(r, epsilon, pairSigma);
+  };
+
   for (let cy = 0; cy < cellsY; cy++) {
     for (let cx = 0; cx < cellsX; cx++) {
       const cell = grid[cy * cellsX + cx];
       for (let a = 0; a < cell.length; a++) {
         const i = cell[a];
+        if (i === giantIndex) continue;
         for (let oy = -1; oy <= 1; oy++) {
           const ny = cy + oy;
           if (ny < 0 || ny >= cellsY) continue;
@@ -198,27 +229,19 @@ function computeForces(system: System): number {
             const other = grid[ny * cellsX + nx];
             for (let b = 0; b < other.length; b++) {
               const j = other[b];
-              if (j <= i) continue;
-              const dx = particles[i].x - particles[j].x;
-              const dy = particles[i].y - particles[j].y;
-              const distanceSquared = dx * dx + dy * dy;
-              if (distanceSquared >= cutoff * cutoff) continue;
-              if (distanceSquared < VAPOR_NEIGHBOR_RADIUS_SQUARED) {
-                closeNeighborCounts[i] += 1;
-                closeNeighborCounts[j] += 1;
-              }
-              const r = Math.max(Math.sqrt(distanceSquared), MIN_DISTANCE);
-              const magnitude = Math.min(pairForce(r, epsilon), MAX_FORCE) / r;
-              const forceX = magnitude * dx;
-              const forceY = magnitude * dy;
-              fx[i] += forceX;
-              fy[i] += forceY;
-              fx[j] -= forceX;
-              fy[j] -= forceY;
-              potential += pairPotential(r, epsilon);
+              if (j <= i || j === giantIndex) continue;
+              addPair(i, j, particles[i].radius + particles[j].radius);
             }
           }
         }
+      }
+    }
+  }
+
+  if (giantIndex >= 0) {
+    for (let j = 0; j < particles.length; j++) {
+      if (j !== giantIndex) {
+        addPair(giantIndex, j, particles[giantIndex].radius + particles[j].radius);
       }
     }
   }
@@ -241,13 +264,59 @@ function compactSystem(system: System, removed: number[]): void {
     if (!removedSet.has(index)) keep.push(index);
   }
 
+  const nextIndex = new Map<number, number>();
+  keep.forEach((index, position) => nextIndex.set(index, position));
+
   system.particles = keep.map((index) => system.particles[index]);
   system.closeNeighborCounts = Uint8Array.from(keep, (index) => system.closeNeighborCounts[index]);
   system.vapor = Uint8Array.from(keep, (index) => system.vapor[index]);
   system.previousVapor = Uint8Array.from(keep, (index) => system.previousVapor[index]);
   system.fx = new Float64Array(keep.length);
   system.fy = new Float64Array(keep.length);
+  system.giantIndex = system.giantIndex >= 0 ? (nextIndex.get(system.giantIndex) ?? -1) : -1;
   system.vaporCount = system.vapor.reduce((sum, value) => sum + value, 0);
+}
+
+export function setGiant(system: System, enabled: boolean): void {
+  if (enabled && system.giantIndex < 0) {
+    const radius = (SIGMA / 2) * GIANT_RADIUS_FACTOR;
+    const index = system.particles.length;
+    system.particles.push({
+      x: system.width / 2,
+      y: Math.min(
+        system.height - radius - 1.5,
+        Math.max(radius + 1.5, system.freeSurfaceY - radius - 0.5),
+      ),
+      vx: 0,
+      vy: 0,
+      mass: GIANT_MASS_FACTOR,
+      radius,
+    });
+
+    const fx = new Float64Array(system.fx.length + 1);
+    fx.set(system.fx);
+    const fy = new Float64Array(system.fy.length + 1);
+    fy.set(system.fy);
+    const closeNeighborCounts = new Uint8Array(system.closeNeighborCounts.length + 1);
+    closeNeighborCounts.set(system.closeNeighborCounts);
+    const vapor = new Uint8Array(system.vapor.length + 1);
+    vapor.set(system.vapor);
+    const previousVapor = new Uint8Array(system.previousVapor.length + 1);
+    previousVapor.set(system.previousVapor);
+
+    system.fx = fx;
+    system.fy = fy;
+    system.closeNeighborCounts = closeNeighborCounts;
+    system.vapor = vapor;
+    system.previousVapor = previousVapor;
+    system.giantIndex = index;
+    return;
+  }
+
+  if (!enabled && system.giantIndex >= 0) {
+    compactSystem(system, [system.giantIndex]);
+    system.giantIndex = -1;
+  }
 }
 
 export function step(system: System, dt: number, mode: Mode, wind = false): void {
@@ -259,10 +328,11 @@ export function step(system: System, dt: number, mode: Mode, wind = false): void
     previousVapor[i] = vapor[i];
   }
 
+  const temperature = meanTemperature(system);
   let factor = 1;
-  if (mode !== "off") {
-    const temperature = meanTemperature(system);
-    const change = (mode === "heat" ? HEAT_PER_TIME : -COOL_PER_TIME) * dt;
+  if (mode !== "off" && temperature > 0) {
+    const coolingRate = mode === "cool" ? COOL_PER_TIME : FAST_COOL_PER_TIME;
+    const change = (mode === "heat" ? HEAT_PER_TIME : -coolingRate) * dt;
     const target = Math.max(MIN_TEMPERATURE, temperature + change);
     factor = Math.sqrt(target / temperature);
   }
