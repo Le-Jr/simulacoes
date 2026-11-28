@@ -12,6 +12,7 @@ import {
   MIN_ATTRACTION,
   TEMP_SCALE,
   createSystem,
+  meanLiquidTemperature,
   meanTemperature,
   step,
   totalEnergy,
@@ -37,6 +38,21 @@ const PANEL_INTERVAL_MS = 100;
 const SPEED_SCALE = 1.8;
 
 type Rgb = [number, number, number];
+
+type Panel = {
+  temperature: number;
+  liquidTemperature: number;
+  energy: number;
+  vapor: number;
+  evaporated: number;
+  removed: number;
+};
+
+type ReadingProps = {
+  label: string;
+  value: string;
+  accent?: boolean;
+};
 
 function mixColor(from: Rgb, to: Rgb, amount: number): string {
   const red = Math.round(from[0] + (to[0] - from[0]) * amount);
@@ -111,14 +127,34 @@ function buttonClass(active: boolean): string {
   }`;
 }
 
+function Reading({ label, value, accent = false }: ReadingProps) {
+  return (
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="text-xs uppercase tracking-widest text-foreground/70">{label}</dt>
+      <dd className={`text-xl sm:text-2xl ${accent ? "text-primary" : "text-foreground"}`}>
+        {value}
+      </dd>
+    </div>
+  );
+}
+
 export default function ParticleSim() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const systemRef = useRef<System | null>(null);
   const modeRef = useRef<Mode>("off");
+  const windRef = useRef(false);
   const attractionRef = useRef(1);
   const [mode, setMode] = useState<Mode>("off");
+  const [wind, setWind] = useState(false);
   const [attraction, setAttraction] = useState(1);
-  const [panel, setPanel] = useState({ temperature: 0, energy: 0 });
+  const [panel, setPanel] = useState<Panel>({
+    temperature: 0,
+    liquidTemperature: 0,
+    energy: 0,
+    vapor: 0,
+    evaporated: 0,
+    removed: 0,
+  });
   const [graphSamples, setGraphSamples] = useState<GraphSample[]>([]);
   const energySuppliedRef = useRef(0);
 
@@ -152,7 +188,7 @@ export default function ParticleSim() {
         if (modeRef.current === "heat") {
           energySuppliedRef.current += system.particles.length * HEAT_PER_TIME * DT;
         }
-        step(system, DT, modeRef.current);
+        step(system, DT, modeRef.current, windRef.current);
         accumulator -= 1;
         steps += 1;
       }
@@ -163,7 +199,14 @@ export default function ParticleSim() {
         lastPanelUpdate = now;
         const temperature = meanTemperature(system);
         const energy = totalEnergy(system);
-        setPanel({ temperature, energy });
+        setPanel({
+          temperature,
+          liquidTemperature: meanLiquidTemperature(system),
+          energy,
+          vapor: system.vaporCount,
+          evaporated: system.evaporated,
+          removed: system.removedByWind,
+        });
         if (modeRef.current === "heat") {
           setGraphSamples((previous) => [
             ...previous,
@@ -191,6 +234,12 @@ export default function ParticleSim() {
   const clearGraph = () => {
     energySuppliedRef.current = 0;
     setGraphSamples([]);
+  };
+
+  const toggleWind = () => {
+    const next = !windRef.current;
+    windRef.current = next;
+    setWind(next);
   };
 
   const changeAttraction = (value: number) => {
@@ -242,6 +291,18 @@ export default function ParticleSim() {
           <p className="mt-3 font-mono text-xs text-foreground/60">
             Clique de novo para desligar<span className="cursor-blink">_</span>
           </p>
+          <button
+            type="button"
+            onClick={toggleWind}
+            aria-pressed={wind}
+            className={`mt-4 w-full rounded-lg border px-3 py-3 font-mono text-xs tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm ${
+              wind
+                ? "border-primary bg-primary/15 text-primary"
+                : "border-primary/35 bg-background/40 text-foreground/75 hover:border-secondary hover:text-secondary"
+            }`}
+          >
+            &gt;_ Vento
+          </button>
           <div className="mt-5 border-t border-primary/20 pt-4">
             <label
               htmlFor="attraction"
@@ -300,18 +361,19 @@ export default function ParticleSim() {
             <span className="text-primary">&gt;_</span> Leituras
           </h2>
           <dl className="mt-4 space-y-3 font-mono">
-            <div className="flex items-baseline justify-between gap-3">
-              <dt className="text-xs uppercase tracking-widest text-foreground/70">Temperatura</dt>
-              <dd className="text-2xl text-primary">{temperatureFormat.format(panel.temperature)}</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-3">
-              <dt className="text-xs uppercase tracking-widest text-foreground/70">Energia total</dt>
-              <dd className="text-2xl text-foreground">{energyFormat.format(panel.energy)}</dd>
-            </div>
+            <Reading label="Temperatura" value={temperatureFormat.format(panel.temperature)} accent />
+            <Reading
+              label="Líquido"
+              value={temperatureFormat.format(panel.liquidTemperature)}
+            />
+            <Reading label="Vapor" value={String(panel.vapor)} accent />
+            <Reading label="Evaporadas" value={String(panel.evaporated)} />
+            <Reading label="Removidas pelo vento" value={String(panel.removed)} />
+            <Reading label="Energia total" value={energyFormat.format(panel.energy)} />
           </dl>
           <p className="mt-4 text-xs leading-relaxed text-foreground/60">
-            T é a agitação média das partículas (m·v²/2). A energia soma o movimento com a atração e
-            a repulsão entre elas.
+            T é a agitação média das partículas. Líquido conta só as que têm vizinhos; vapor são
+            partículas isoladas acima do líquido.
           </p>
         </div>
       </div>

@@ -16,6 +16,7 @@ export type System = {
   sigma: number;
   epsilon: number;
   cutoff: number;
+  freeSurfaceY: number;
   cellWidth: number;
   cellHeight: number;
   cellsX: number;
@@ -23,6 +24,12 @@ export type System = {
   grid: number[][];
   fx: Float64Array;
   fy: Float64Array;
+  closeNeighborCounts: Uint8Array;
+  vapor: Uint8Array;
+  previousVapor: Uint8Array;
+  vaporCount: number;
+  evaporated: number;
+  removedByWind: number;
 };
 
 export const PARTICLE_COUNT = 200;
@@ -42,6 +49,8 @@ const EPSILON = 1;
 const CUTOFF = 2.5 * SIGMA;
 const MIN_DISTANCE = 0.85 * SIGMA;
 const MAX_FORCE = 250;
+const VAPOR_NEIGHBOR_RADIUS = 1.2 * SIGMA;
+const VAPOR_NEIGHBOR_RADIUS_SQUARED = VAPOR_NEIGHBOR_RADIUS * VAPOR_NEIGHBOR_RADIUS;
 const LATTICE_SPACING = 2 ** (1 / 6) * SIGMA;
 const ROW_SPACING = (LATTICE_SPACING * Math.sqrt(3)) / 2;
 const WALL_PADDING = 0.6;
@@ -91,6 +100,8 @@ export function createSystem(
 ): System {
   const particles: Particle[] = [];
   const velocityScale = Math.sqrt(INITIAL_TEMPERATURE);
+  const rows = Math.ceil(count / COLUMNS);
+  const freeSurfaceY = height - WALL_PADDING - (rows - 1) * ROW_SPACING;
   let meanVx = 0;
   let meanVy = 0;
 
@@ -101,7 +112,7 @@ export function createSystem(
     const vy = gaussian(random) * velocityScale;
     particles.push({
       x: WALL_PADDING + column * LATTICE_SPACING + (row % 2) * (LATTICE_SPACING / 2) + (random() - 0.5) * 0.1,
-      y: WALL_PADDING + row * ROW_SPACING + (random() - 0.5) * 0.1,
+      y: height - WALL_PADDING - row * ROW_SPACING + (random() - 0.5) * 0.1,
       vx,
       vy,
       mass: 1,
@@ -128,6 +139,7 @@ export function createSystem(
     sigma: SIGMA,
     epsilon,
     cutoff: CUTOFF,
+    freeSurfaceY,
     cellWidth: width / cellsX,
     cellHeight: height / cellsY,
     cellsX,
@@ -135,13 +147,34 @@ export function createSystem(
     grid: Array.from({ length: cellsX * cellsY }, () => [] as number[]),
     fx: new Float64Array(count),
     fy: new Float64Array(count),
+    closeNeighborCounts: new Uint8Array(count),
+    vapor: new Uint8Array(count),
+    previousVapor: new Uint8Array(count),
+    vaporCount: 0,
+    evaporated: 0,
+    removedByWind: 0,
   };
 }
 
 function computeForces(system: System): number {
-  const { particles, grid, fx, fy, cellsX, cellsY, cellWidth, cellHeight, cutoff, epsilon } = system;
+  const {
+    particles,
+    grid,
+    fx,
+    fy,
+    closeNeighborCounts,
+    vapor,
+    freeSurfaceY,
+    cellsX,
+    cellsY,
+    cellWidth,
+    cellHeight,
+    cutoff,
+    epsilon,
+  } = system;
   fx.fill(0);
   fy.fill(0);
+  closeNeighborCounts.fill(0);
 
   for (const cell of grid) cell.length = 0;
   for (let i = 0; i < particles.length; i++) {
@@ -170,6 +203,10 @@ function computeForces(system: System): number {
               const dy = particles[i].y - particles[j].y;
               const distanceSquared = dx * dx + dy * dy;
               if (distanceSquared >= cutoff * cutoff) continue;
+              if (distanceSquared < VAPOR_NEIGHBOR_RADIUS_SQUARED) {
+                closeNeighborCounts[i] += 1;
+                closeNeighborCounts[j] += 1;
+              }
               const r = Math.max(Math.sqrt(distanceSquared), MIN_DISTANCE);
               const magnitude = Math.min(pairForce(r, epsilon), MAX_FORCE) / r;
               const forceX = magnitude * dx;
@@ -186,11 +223,42 @@ function computeForces(system: System): number {
     }
   }
 
+  let vaporCount = 0;
+  for (let i = 0; i < particles.length; i++) {
+    const isVapor = closeNeighborCounts[i] === 0 && particles[i].y < freeSurfaceY ? 1 : 0;
+    vapor[i] = isVapor;
+    vaporCount += isVapor;
+  }
+  system.vaporCount = vaporCount;
+
   return potential;
 }
 
-export function step(system: System, dt: number, mode: Mode): void {
+function compactSystem(system: System, removed: number[]): void {
+  const removedSet = new Set(removed);
+  const keep: number[] = [];
+  for (let index = 0; index < system.particles.length; index++) {
+    if (!removedSet.has(index)) keep.push(index);
+  }
+
+  system.particles = keep.map((index) => system.particles[index]);
+  system.closeNeighborCounts = Uint8Array.from(keep, (index) => system.closeNeighborCounts[index]);
+  system.vapor = Uint8Array.from(keep, (index) => system.vapor[index]);
+  system.previousVapor = Uint8Array.from(keep, (index) => system.previousVapor[index]);
+  system.fx = new Float64Array(keep.length);
+  system.fy = new Float64Array(keep.length);
+  system.vaporCount = system.vapor.reduce((sum, value) => sum + value, 0);
+}
+
+export function step(system: System, dt: number, mode: Mode, wind = false): void {
   computeForces(system);
+  const { particles, vapor, previousVapor, fx, fy } = system;
+
+  for (let i = 0; i < vapor.length; i++) {
+    if (vapor[i] && !previousVapor[i]) system.evaporated += 1;
+    previousVapor[i] = vapor[i];
+  }
+
   let factor = 1;
   if (mode !== "off") {
     const temperature = meanTemperature(system);
@@ -198,19 +266,26 @@ export function step(system: System, dt: number, mode: Mode): void {
     const target = Math.max(MIN_TEMPERATURE, temperature + change);
     factor = Math.sqrt(target / temperature);
   }
-  const { particles, width, height, fx, fy } = system;
 
+  const removed: number[] = [];
   for (let i = 0; i < particles.length; i++) {
     const particle = particles[i];
     particle.vx = (particle.vx + (fx[i] / particle.mass) * dt) * factor;
     particle.vy = (particle.vy + (fy[i] / particle.mass) * dt) * factor;
     particle.x += particle.vx * dt;
-    particle.y += particle.vy * dt;
+
+    const nextY = particle.y + particle.vy * dt;
+    if (wind && vapor[i] && nextY < particle.radius) {
+      removed.push(i);
+      system.removedByWind += 1;
+      continue;
+    }
+    particle.y = nextY;
 
     const minX = particle.radius;
-    const maxX = width - particle.radius;
+    const maxX = system.width - particle.radius;
     const minY = particle.radius;
-    const maxY = height - particle.radius;
+    const maxY = system.height - particle.radius;
 
     if (particle.x < minX) {
       particle.x = 2 * minX - particle.x;
@@ -227,6 +302,8 @@ export function step(system: System, dt: number, mode: Mode): void {
       particle.vy = -particle.vy;
     }
   }
+
+  if (removed.length > 0) compactSystem(system, removed);
 }
 
 export function kineticEnergy(system: System): number {
@@ -238,7 +315,19 @@ export function kineticEnergy(system: System): number {
 }
 
 export function meanTemperature(system: System): number {
-  return kineticEnergy(system) / system.particles.length;
+  return system.particles.length > 0 ? kineticEnergy(system) / system.particles.length : 0;
+}
+
+export function meanLiquidTemperature(system: System): number {
+  let energy = 0;
+  let count = 0;
+  for (let i = 0; i < system.particles.length; i++) {
+    if (system.vapor[i]) continue;
+    const particle = system.particles[i];
+    energy += 0.5 * particle.mass * (particle.vx * particle.vx + particle.vy * particle.vy);
+    count += 1;
+  }
+  return count > 0 ? energy / count : 0;
 }
 
 export function totalEnergy(system: System): number {
