@@ -9,8 +9,8 @@ import {
   MAX_STEPS_PER_FRAME,
   SLOW_TIME_SCALE,
   START_HEIGHT,
+  configureLaunch,
   createFallState,
-  distanceFallen,
   dropFall,
   resetFall,
   stepFall,
@@ -19,8 +19,8 @@ import {
 } from "@/lib/fall";
 
 const BALL_RADIUS = 0.5;
-const FLOOR_SIZE = 40;
-const GRID_DIVISIONS = 40;
+const FLOOR_SIZE = 100;
+const GRID_DIVISIONS = 100;
 const GRID_HEIGHT = 0.01;
 const MARK_RADIUS = 0.1;
 const POLE_SPACING = 5;
@@ -38,19 +38,22 @@ const LABEL_TEXTURE_WIDTH = 256;
 const LABEL_TEXTURE_HEIGHT = 128;
 const CAMERA_FOV = 50;
 const CAMERA_NEAR = 0.1;
-const CAMERA_FAR = 200;
-const CAMERA_POSITION: [number, number, number] = [26, 20, 30];
+const CAMERA_FAR = 300;
+const CAMERA_POSITION: [number, number, number] = [45, 35, 60];
 const TARGET_HEIGHT = START_HEIGHT / 2;
+const CAMERA_TARGET: [number, number, number] = [20, TARGET_HEIGHT, 0];
+const SIDE_CAMERA_POSITION: [number, number, number] = [25, START_HEIGHT + 12, 110];
+const SIDE_CAMERA_TARGET: [number, number, number] = [25, TARGET_HEIGHT, 0];
 const MIN_DISTANCE = 8;
-const MAX_DISTANCE = 90;
+const MAX_DISTANCE = 180;
 const MAX_POLAR_ANGLE = Math.PI / 2 - 0.03;
 const HEMISPHERE_INTENSITY = 1.4;
 const DIRECTIONAL_INTENSITY = 1.8;
-const LIGHT_POSITION: [number, number, number] = [12, 32, 16];
+const LIGHT_POSITION: [number, number, number] = [30, 80, 40];
 const SHADOW_MAP_SIZE = 1024;
-const SHADOW_CAMERA_SIZE = 30;
+const SHADOW_CAMERA_SIZE = 60;
 const SHADOW_NEAR = 1;
-const SHADOW_FAR = 90;
+const SHADOW_FAR = 200;
 const SHADOW_BIAS = -0.0004;
 const GRID_OPACITY = 0.35;
 const FLOOR_ROUGHNESS = 0.95;
@@ -63,6 +66,23 @@ const MARK_RINGS = 6;
 const POLE_SEGMENTS = 8;
 const PIXEL_RATIO_LIMIT = 2;
 const PANEL_INTERVAL_MS = 100;
+const DEFAULT_ANGLE = 45;
+const DEFAULT_SPEED = 20;
+const MAX_SPEED = 25;
+const BARREL_LENGTH = 2;
+const BARREL_RADIUS = 0.14;
+const SUPPORT_RADIUS = 0.1;
+const ARROW_SCALE = 0.18;
+const MAX_ARROW_LENGTH = 6;
+const ARROW_HEAD_LENGTH = 0.45;
+const ARROW_HEAD_WIDTH = 0.24;
+const RANGE_MARK_SPACING = 10;
+const RANGE_MARK_LENGTH = 0.5;
+const RANGE_MARK_THICKNESS = 0.08;
+const RANGE_MARK_Z = 2;
+const LANDING_RING_INNER = 0.55;
+const LANDING_RING_OUTER = 0.85;
+const RING_SEGMENTS = 24;
 
 const COLORS = {
   background: 0x071a14,
@@ -85,8 +105,8 @@ function format(value: number): string {
 type Panel = {
   time: number;
   velocity: number;
-  distance: number;
-  height: number;
+  range: number;
+  maxHeight: number;
   status: string;
   canDrop: boolean;
   canPause: boolean;
@@ -94,16 +114,16 @@ type Panel = {
 };
 
 function panelFromState(state: FallState): Panel {
-  let status = "Pronto para soltar";
+  let status = "Pronto para lançar";
   if (state.landed) status = "Aterrissou!";
-  else if (state.running) status = "Caindo...";
+  else if (state.running) status = "Em voo...";
   else if (state.time > 0) status = "Pausado";
 
   return {
-    time: state.time,
+    time: state.landing?.time ?? state.time,
     velocity: state.velocity,
-    distance: distanceFallen(state),
-    height: state.height,
+    range: state.landing?.x ?? state.x,
+    maxHeight: state.maxHeight,
     status,
     canDrop: !state.running && !state.landed,
     canPause: !state.landed && (state.time > 0 || state.running),
@@ -153,6 +173,45 @@ function Toggle({
   );
 }
 
+function Slider({
+  label,
+  value,
+  minimum,
+  maximum,
+  step,
+  unit,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  minimum: number;
+  maximum: number;
+  step: number;
+  unit: string;
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void;
+}) {
+  return (
+    <label className="block">
+      <span className="flex items-baseline justify-between font-mono text-xs">
+        <span className="text-foreground/80">{label}</span>
+        <span className="font-bold tabular-nums text-primary">
+          {value}
+          {unit}
+        </span>
+      </span>
+      <input
+        type="range"
+        min={minimum}
+        max={maximum}
+        step={step}
+        value={value}
+        onChange={onChange}
+        className="mt-2 w-full accent-primary"
+      />
+    </label>
+  );
+}
+
 function createLabelSprite(text: string): THREE.Sprite {
   const canvas = document.createElement("canvas");
   canvas.width = LABEL_TEXTURE_WIDTH;
@@ -180,22 +239,47 @@ function createLabelSprite(text: string): THREE.Sprite {
   return sprite;
 }
 
-function syncTrail(state: FallState, group: THREE.Group, visible: boolean, geometry: THREE.SphereGeometry, material: THREE.Material): void {
+function syncTrail(
+  state: FallState,
+  group: THREE.Group,
+  visible: boolean,
+  geometry: THREE.SphereGeometry,
+  material: THREE.Material,
+): void {
   group.visible = visible;
 
-  state.trail.forEach((height, index) => {
+  state.trailPoints.forEach((point, index) => {
     let mark = group.children[index] as THREE.Mesh | undefined;
     if (!mark) {
       mark = new THREE.Mesh(geometry, material);
       group.add(mark);
     }
     mark.visible = true;
-    mark.position.set(0, height + MARK_RADIUS, 0);
+    mark.position.set(point.x, point.y + MARK_RADIUS, 0);
   });
 
-  for (let index = state.trail.length; index < group.children.length; index += 1) {
+  for (let index = state.trailPoints.length; index < group.children.length; index += 1) {
     group.children[index].visible = false;
   }
+}
+
+function setArrow(
+  arrow: THREE.ArrowHelper,
+  origin: THREE.Vector3,
+  direction: THREE.Vector3,
+  dx: number,
+  dy: number,
+): void {
+  const length = Math.hypot(dx, dy) * ARROW_SCALE;
+  if (length < 0.01) {
+    arrow.visible = false;
+    return;
+  }
+
+  arrow.visible = true;
+  arrow.position.copy(origin);
+  arrow.setDirection(direction.set(dx, dy, 0).normalize());
+  arrow.setLength(Math.min(length, MAX_ARROW_LENGTH), ARROW_HEAD_LENGTH, ARROW_HEAD_WIDTH);
 }
 
 function disposeMaterial(material: THREE.Material): void {
@@ -210,17 +294,25 @@ export default function FallScene() {
   const stateRef = useRef<FallState | null>(null);
   const publishRef = useRef<() => void>(() => {});
   const resetClockRef = useRef<() => void>(() => {});
+  const resetCameraRef = useRef<() => void>(() => {});
+  const updateLauncherRef = useRef<(angleDeg: number) => void>(() => {});
   const slowMotionRef = useRef(false);
   const trailRef = useRef(true);
+  const angleRef = useRef(DEFAULT_ANGLE);
+  const speedRef = useRef(DEFAULT_SPEED);
   const [slowMotion, setSlowMotion] = useState(false);
   const [trail, setTrail] = useState(true);
-  const [panel, setPanel] = useState<Panel>(() => panelFromState(createFallState()));
+  const [angle, setAngle] = useState(DEFAULT_ANGLE);
+  const [speed, setSpeed] = useState(DEFAULT_SPEED);
+  const [panel, setPanel] = useState<Panel>(() =>
+    panelFromState(createFallState({ angleDeg: DEFAULT_ANGLE, speed: DEFAULT_SPEED })),
+  );
 
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
 
-    const state = createFallState();
+    const state = createFallState({ angleDeg: angleRef.current, speed: speedRef.current });
     stateRef.current = state;
 
     const scene = new THREE.Scene();
@@ -240,12 +332,18 @@ export default function FallScene() {
     stage.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, TARGET_HEIGHT, 0);
+    controls.target.set(...CAMERA_TARGET);
     controls.enableDamping = true;
     controls.minDistance = MIN_DISTANCE;
     controls.maxDistance = MAX_DISTANCE;
     controls.maxPolarAngle = MAX_POLAR_ANGLE;
     controls.update();
+
+    resetCameraRef.current = () => {
+      camera.position.set(...SIDE_CAMERA_POSITION);
+      controls.target.set(...SIDE_CAMERA_TARGET);
+      controls.update();
+    };
 
     scene.add(new THREE.HemisphereLight(COLORS.text, COLORS.panel, HEMISPHERE_INTENSITY));
 
@@ -304,6 +402,53 @@ export default function FallScene() {
       scene.add(label);
     }
 
+    const rangeTickGeometry = new THREE.BoxGeometry(
+      RANGE_MARK_THICKNESS,
+      RANGE_MARK_THICKNESS,
+      RANGE_MARK_LENGTH,
+    );
+    for (let distance = RANGE_MARK_SPACING; distance < FLOOR_SIZE / 2; distance += RANGE_MARK_SPACING) {
+      const tick = new THREE.Mesh(rangeTickGeometry, rulerMaterial);
+      tick.position.set(distance, GRID_HEIGHT, RANGE_MARK_Z);
+      scene.add(tick);
+
+      const label = createLabelSprite(`${distance} m`);
+      label.position.set(distance, LABEL_HEIGHT, RANGE_MARK_Z + LABEL_OFFSET);
+      scene.add(label);
+    }
+
+    const launcherBase = new THREE.Mesh(
+      new THREE.BoxGeometry(1.4, 0.2, 1.4),
+      rulerMaterial,
+    );
+    launcherBase.position.set(0, START_HEIGHT - BALL_RADIUS - 0.2, 0);
+    scene.add(launcherBase);
+
+    const support = new THREE.Mesh(
+      new THREE.CylinderGeometry(SUPPORT_RADIUS, SUPPORT_RADIUS, START_HEIGHT - 0.5, POLE_SEGMENTS),
+      rulerMaterial,
+    );
+    support.position.set(0, (START_HEIGHT - 0.5) / 2, -0.6);
+    scene.add(support);
+
+    const barrel = new THREE.Mesh(
+      new THREE.CylinderGeometry(BARREL_RADIUS, BARREL_RADIUS * 1.4, BARREL_LENGTH, POLE_SEGMENTS),
+      rulerMaterial,
+    );
+    scene.add(barrel);
+
+    const updateLauncher = (angleDeg: number) => {
+      const radians = (angleDeg * Math.PI) / 180;
+      barrel.rotation.z = radians - Math.PI / 2;
+      barrel.position.set(
+        (Math.cos(radians) * BARREL_LENGTH) / 2,
+        START_HEIGHT + (Math.sin(radians) * BARREL_LENGTH) / 2,
+        0,
+      );
+    };
+    updateLauncher(state.angleDeg);
+    updateLauncherRef.current = updateLauncher;
+
     const ball = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_RADIUS, BALL_SEGMENTS, BALL_RINGS),
       new THREE.MeshStandardMaterial({
@@ -320,6 +465,44 @@ export default function FallScene() {
     const markGeometry = new THREE.SphereGeometry(MARK_RADIUS, MARK_SEGMENTS, MARK_RINGS);
     const markMaterial = new THREE.MeshBasicMaterial({ color: COLORS.green });
     syncTrail(state, trailGroup, trailRef.current, markGeometry, markMaterial);
+
+    const landingMarker = new THREE.Mesh(
+      new THREE.RingGeometry(LANDING_RING_INNER, LANDING_RING_OUTER, RING_SEGMENTS),
+      new THREE.MeshBasicMaterial({ color: COLORS.green, side: THREE.DoubleSide }),
+    );
+    landingMarker.rotation.x = -Math.PI / 2;
+    landingMarker.position.y = GRID_HEIGHT + 0.02;
+    landingMarker.visible = false;
+    scene.add(landingMarker);
+
+    const totalArrow = new THREE.ArrowHelper(
+      new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(),
+      1,
+      COLORS.green,
+      ARROW_HEAD_LENGTH,
+      ARROW_HEAD_WIDTH,
+    );
+    const horizontalArrow = new THREE.ArrowHelper(
+      new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(),
+      1,
+      COLORS.greenSecondary,
+      ARROW_HEAD_LENGTH,
+      ARROW_HEAD_WIDTH,
+    );
+    const verticalArrow = new THREE.ArrowHelper(
+      new THREE.Vector3(0, 1, 0),
+      new THREE.Vector3(),
+      1,
+      COLORS.text,
+      ARROW_HEAD_LENGTH,
+      ARROW_HEAD_WIDTH,
+    );
+    scene.add(totalArrow, horizontalArrow, verticalArrow);
+
+    const arrowOrigin = new THREE.Vector3();
+    const arrowDirection = new THREE.Vector3();
 
     const resize = () => {
       const width = stage.clientWidth;
@@ -356,8 +539,23 @@ export default function FallScene() {
       }
       if (steps === MAX_STEPS_PER_FRAME) accumulator = 0;
 
-      ball.position.set(0, state.height + BALL_RADIUS, 0);
+      ball.position.set(state.x, state.height + BALL_RADIUS, 0);
       syncTrail(state, trailGroup, trailRef.current, markGeometry, markMaterial);
+
+      landingMarker.visible = state.landing !== null;
+      if (state.landing) landingMarker.position.x = state.landing.x;
+
+      arrowOrigin.set(state.x, state.height + BALL_RADIUS, 0);
+      if (state.landed) {
+        totalArrow.visible = false;
+        horizontalArrow.visible = false;
+        verticalArrow.visible = false;
+      } else {
+        setArrow(totalArrow, arrowOrigin, arrowDirection, state.vx, state.vy);
+        setArrow(horizontalArrow, arrowOrigin, arrowDirection, state.vx, 0);
+        setArrow(verticalArrow, arrowOrigin, arrowDirection, 0, state.vy);
+      }
+
       controls.update();
       renderer.render(scene, camera);
 
@@ -398,6 +596,8 @@ export default function FallScene() {
       stateRef.current = null;
       publishRef.current = () => {};
       resetClockRef.current = () => {};
+      resetCameraRef.current = () => {};
+      updateLauncherRef.current = () => {};
     };
   }, []);
 
@@ -423,6 +623,10 @@ export default function FallScene() {
     publishRef.current();
   };
 
+  const handleSideView = () => {
+    resetCameraRef.current();
+  };
+
   const handleSlowMotion = (event: ChangeEvent<HTMLInputElement>) => {
     slowMotionRef.current = event.target.checked;
     setSlowMotion(event.target.checked);
@@ -433,12 +637,37 @@ export default function FallScene() {
     setTrail(event.target.checked);
   };
 
+  const handleAngle = (event: ChangeEvent<HTMLInputElement>) => {
+    const nextAngle = Number(event.target.value);
+    angleRef.current = nextAngle;
+    setAngle(nextAngle);
+    updateLauncherRef.current(nextAngle);
+
+    const state = stateRef.current;
+    if (!state) return;
+    configureLaunch(state, nextAngle, speedRef.current);
+    resetClockRef.current();
+    publishRef.current();
+  };
+
+  const handleSpeed = (event: ChangeEvent<HTMLInputElement>) => {
+    const nextSpeed = Number(event.target.value);
+    speedRef.current = nextSpeed;
+    setSpeed(nextSpeed);
+
+    const state = stateRef.current;
+    if (!state) return;
+    configureLaunch(state, angleRef.current, nextSpeed);
+    resetClockRef.current();
+    publishRef.current();
+  };
+
   return (
     <section className="relative min-h-[34rem] flex-1 overflow-hidden rounded-xl border border-primary/30 bg-background">
       <div
         ref={stageRef}
         role="img"
-        aria-label="Cena 3D da queda livre"
+        aria-label="Cena 3D do lançamento e da queda"
         className="absolute inset-0"
       />
       <p className="pointer-events-none absolute bottom-4 left-4 z-10 border border-secondary/30 bg-surface/70 px-3 py-2 font-mono text-xs text-foreground/70">
@@ -451,19 +680,40 @@ export default function FallScene() {
         {panel.status}
       </p>
 
-      <aside className="card-glow absolute right-4 top-4 z-20 max-h-[calc(100%-2rem)] w-[min(21rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-secondary/50 bg-surface/95 p-5 shadow-xl shadow-primary/5">
+      <aside className="card-glow absolute right-4 top-4 z-20 max-h-[calc(100%-2rem)] w-[min(23rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-secondary/50 bg-surface/95 p-5 shadow-xl shadow-primary/5">
         <h2 className="font-mono text-lg font-bold tracking-tight text-primary">
           &gt;_ painel<span className="cursor-blink">_</span>
         </h2>
         <p className="mt-2 text-xs leading-relaxed text-foreground/70">
-          Sem ar, a bola fica mais rápida a cada instante. Veja o rastro crescer!
+          Ajuste o lançamento e acompanhe o rastro e as setas de velocidade.
         </p>
+
+        <div className="mt-4 grid gap-3 border-t border-primary/20 pt-4">
+          <Slider
+            label="Ângulo"
+            value={angle}
+            minimum={0}
+            maximum={90}
+            step={1}
+            unit="°"
+            onChange={handleAngle}
+          />
+          <Slider
+            label="Velocidade"
+            value={speed}
+            minimum={0}
+            maximum={MAX_SPEED}
+            step={1}
+            unit=" m/s"
+            onChange={handleSpeed}
+          />
+        </div>
 
         <dl className="mt-4 border border-secondary/30 px-4 py-2">
           <Reading label="tempo" value={`${format(panel.time)} s`} />
+          <Reading label="alcance" value={`${format(panel.range)} m`} highlight />
+          <Reading label="altura máxima" value={`${format(panel.maxHeight)} m`} />
           <Reading label="velocidade" value={`${format(panel.velocity)} m/s`} />
-          <Reading label="distância caída" value={`${format(panel.distance)} m`} />
-          <Reading label="altura" value={`${format(panel.height)} m`} highlight />
         </dl>
 
         <div className="mt-4 grid grid-cols-2 gap-2">
@@ -473,7 +723,7 @@ export default function FallScene() {
             disabled={!panel.canDrop}
             className={`${buttonClass(true)} col-span-2`}
           >
-            Soltar
+            Lançar
           </button>
           <button
             type="button"
@@ -485,6 +735,13 @@ export default function FallScene() {
           </button>
           <button type="button" onClick={handleReset} className={buttonClass(false)}>
             Reiniciar
+          </button>
+          <button
+            type="button"
+            onClick={handleSideView}
+            className={`${buttonClass(false)} col-span-2`}
+          >
+            Vista lateral
           </button>
         </div>
 

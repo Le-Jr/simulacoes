@@ -7,7 +7,7 @@ export default function Page() {
         Queda livre<span className="cursor-blink">_</span>
       </h1>
       <p className="mt-2 max-w-2xl text-sm text-foreground/70 sm:text-base">
-        Solte a bola de 20 m e observe como a velocidade cresce a cada segundo.
+        Escolha o ângulo e a velocidade, lance a bola e veja o alcance mudar.
       </p>
       <FallScene />
     </main>

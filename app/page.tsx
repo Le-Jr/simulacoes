@@ -22,7 +22,6 @@ const simulations: Simulation[] = [
     title: "Queda e lançamento",
     description: "Explore o que acontece quando a gravidade entra em cena.",
     href: "/free-fall",
-    badge: "em breve",
   },
   {
     title: "Ondas e som",

@@ -22,6 +22,16 @@ function droppedState(): FallState {
   return state;
 }
 
+function launchRange(angleDeg: number, speed: number): number {
+  const state = createFallState({ height: 0, angleDeg, speed });
+  dropFall(state);
+
+  for (let index = 0; index < 10000 && !state.landed; index += 1) stepFall(state);
+  if (!state.landing) throw new Error("Launch did not land");
+
+  return state.landing.x;
+}
+
 describe("free fall", () => {
   it("reaches 10 m/s and 5 m after one second", () => {
     const state = droppedState();
@@ -82,5 +92,17 @@ describe("free fall", () => {
     expect(state.running).toBe(false);
     expect(state.landed).toBe(false);
     expect(state.trail).toEqual([]);
+  });
+
+  it("sends 45 degrees farthest and ties 30 and 60 degrees from the ground", () => {
+    const speed = 20;
+    const range30 = launchRange(30, speed);
+    const range45 = launchRange(45, speed);
+    const range60 = launchRange(60, speed);
+    const average = (range30 + range60) / 2;
+
+    expect(range45).toBeGreaterThan(range30 * 1.01);
+    expect(range45).toBeGreaterThan(range60 * 1.01);
+    expect(Math.abs(range30 - range60) / average).toBeLessThanOrEqual(0.01);
   });
 });
