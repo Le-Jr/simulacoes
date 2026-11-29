@@ -9,6 +9,7 @@ export const BALL_RADIUS = 4;
 export const SPACING = 10;
 export const STIFFNESS = 900;
 export const PARTICLE_MASS = 1;
+export const SPRING_COUNT = BALL_COUNT - 1;
 export const FREQUENCY_MIN = 0.6;
 export const FREQUENCY_MAX = 2.6;
 export const AMPLITUDE_MIN = 0.5;
@@ -45,6 +46,7 @@ export type SourceMode = "idle" | "continuous" | "pulse";
 
 export type WaveSystem = World & {
   pairs: Pair[];
+  springRemoved: Uint8Array;
   restX: Float64Array;
   rule: Rule;
   time: number;
@@ -94,6 +96,14 @@ function bound(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
 }
 
+function rebuildPairs(system: WaveSystem): void {
+  const pairs: Pair[] = [];
+  for (let index = 0; index < SPRING_COUNT; index += 1) {
+    if (system.springRemoved[index] === 0) pairs.push([index, index + 1]);
+  }
+  system.pairs = pairs;
+}
+
 function massForMedium(medium: Medium, temperatureC: number): number {
   if (medium !== "air") return MEDIUM_MASS[medium];
   const temperatureK = Math.max(1, temperatureC + KELVIN_OFFSET);
@@ -129,7 +139,6 @@ export function createWaveSystem(
     mass: particleMass,
     radius: BALL_RADIUS,
   }));
-  const pairs: Pair[] = Array.from({ length: BALL_COUNT - 1 }, (_, index) => [index, index + 1]);
 
   const system: WaveSystem = {
     particles,
@@ -138,7 +147,8 @@ export function createWaveSystem(
     fx: new Float64Array(BALL_COUNT),
     fy: new Float64Array(BALL_COUNT),
     cutoff: SPACING * 2,
-    pairs,
+    pairs: [],
+    springRemoved: new Uint8Array(SPRING_COUNT),
     restX,
     rule: () => ({ x: 0, y: 0 }),
     time: 0,
@@ -158,6 +168,7 @@ export function createWaveSystem(
   };
 
   system.rule = makeRule(system);
+  rebuildPairs(system);
   setEndType(system, endType);
   return system;
 }
@@ -216,6 +227,23 @@ export function setAmplitude(system: WaveSystem, amplitude: number): void {
   system.amplitude = Math.max(AMPLITUDE_MIN, Math.min(AMPLITUDE_MAX, amplitude));
 }
 
+export function eraseSprings(system: WaveSystem, from: number, to: number): void {
+  const start = Math.max(0, Math.min(from, to));
+  const end = Math.min(SPRING_COUNT - 1, Math.max(from, to));
+  let changed = false;
+  for (let index = start; index <= end; index += 1) {
+    if (system.springRemoved[index] === 0) {
+      system.springRemoved[index] = 1;
+      changed = true;
+    }
+  }
+  if (changed) rebuildPairs(system);
+}
+
+export function isSpringRemoved(system: WaveSystem, index: number): boolean {
+  return system.springRemoved[index] === 1;
+}
+
 export function resetWaves(system: WaveSystem): void {
   system.particles.forEach((particle, index) => {
     particle.x = system.restX[index];
@@ -225,6 +253,8 @@ export function resetWaves(system: WaveSystem): void {
   });
   system.fx.fill(0);
   system.fy.fill(0);
+  system.springRemoved.fill(0);
+  rebuildPairs(system);
   system.time = 0;
   system.continuousStart = 0;
   system.pulseStart = 0;

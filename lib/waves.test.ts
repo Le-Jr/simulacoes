@@ -9,6 +9,7 @@ import {
   HIGHLIGHT_INDEX,
   createWaveSystem,
   displacementAt,
+  eraseSprings,
   estimateWavelength,
   pulseCrossingElapsed,
   pulseElapsed,
@@ -193,5 +194,33 @@ describe("fixed ends resonance", () => {
       expect(peakAt(frequency - 0.1)).toBeLessThan(peak / 2);
       expect(peakAt(frequency + 0.1)).toBeLessThan(peak / 2);
     }
+  });
+});
+
+describe("vacuum gap", () => {
+  it("does not let a pulse cross an erased stretch", () => {
+    const system = createWaveSystem(1.2, 3, "absorbing");
+    startPulse(system);
+    eraseSprings(system, 20, 24);
+
+    const beforeGap = 19;
+    const afterGap = 26;
+    let beforePeak = 0;
+
+    const reachedGap = advanceUntil(system, () => {
+      beforePeak = Math.max(beforePeak, Math.abs(displacementAt(system, beforeGap)));
+      return pulseFrontIndex(system, 0.02) >= beforeGap;
+    }, 4);
+
+    expect(reachedGap).toBe(true);
+    expect(beforePeak).toBeGreaterThan(0.02);
+
+    advanceTo(system, system.time + 1.5);
+
+    let afterPeak = 0;
+    for (let index = afterGap; index < BALL_COUNT; index += 1) {
+      afterPeak = Math.max(afterPeak, Math.abs(displacementAt(system, index)));
+    }
+    expect(afterPeak).toBeLessThan(0.02);
   });
 });

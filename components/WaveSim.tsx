@@ -22,10 +22,13 @@ import {
   FREQUENCY_MIN,
   HIGHLIGHT_INDEX,
   SPACING,
+  SPRING_COUNT,
   WORLD_HEIGHT,
   WORLD_WIDTH,
   createWaveSystem,
   displacementAt,
+  eraseSprings,
+  isSpringRemoved,
   pulseCrossingElapsed,
   pulseElapsed,
   pulseFrontIndex,
@@ -54,6 +57,8 @@ const RULER_HIT_ZONE = 16;
 const RULER_TOP = 30;
 const RULER_BOTTOM = WORLD_HEIGHT - 30;
 const RULER_LABEL_Y = 18;
+const SOUND_GAIN = 0.05;
+const SOUND_FREQUENCY_SCALE = 220;
 
 type DrawMode = "side" | "curve";
 type Ruler = { start: number; end: number };
@@ -256,6 +261,7 @@ function draw(
   ctx.lineWidth = 1.5;
   ctx.lineJoin = "round";
   for (let index = 0; index < BALL_COUNT - 1; index += 1) {
+    if (isSpringRemoved(system, index)) continue;
     const first = viewPoint(system, index, mode);
     const second = viewPoint(system, index + 1, mode);
     drawSpring(ctx, first.x, first.y, second.x, second.y);
@@ -300,11 +306,19 @@ export default function WaveSim() {
   const rulerDragRef = useRef<RulerDrag>(null);
   const rulerDragOffsetRef = useRef(0);
   const rulerHoverRef = useRef<RulerDrag>(null);
+  const eraseModeRef = useRef(false);
+  const eraseDragRef = useRef(false);
+  const lastEraseIndexRef = useRef<number | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const oscillatorRef = useRef<OscillatorNode | null>(null);
+  const gainRef = useRef<GainNode | null>(null);
   const [continuous, setContinuousSource] = useState(true);
   const [paused, setPaused] = useState(false);
   const [drawMode, setDrawModeState] = useState<DrawMode>("side");
   const [rulerReading, setRulerReading] = useState(250);
   const [rulerHover, setRulerHover] = useState<RulerDrag>(null);
+  const [eraseMode, setEraseMode] = useState(false);
+  const [soundOn, setSoundOn] = useState(false);
   const [frequency, setFrequencyState] = useState(DEFAULT_FREQUENCY);
   const [amplitude, setAmplitudeState] = useState(DEFAULT_AMPLITUDE);
   const [medium, setMediumState] = useState<Medium>(DEFAULT_MEDIUM);
@@ -316,6 +330,39 @@ export default function WaveSim() {
     highlightDisplacement: 0,
     front: 0,
   });
+
+  const stopSound = async () => {
+    const oscillator = oscillatorRef.current;
+    const gain = gainRef.current;
+    const context = audioContextRef.current;
+    oscillatorRef.current = null;
+    gainRef.current = null;
+    audioContextRef.current = null;
+    if (oscillator) {
+      try {
+        oscillator.stop();
+      } catch {}
+      try {
+        oscillator.disconnect();
+      } catch {}
+    }
+    if (gain) {
+      try {
+        gain.disconnect();
+      } catch {}
+    }
+    if (context) {
+      try {
+        await context.close();
+      } catch {}
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      void stopSound();
+    };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -411,6 +458,14 @@ export default function WaveSim() {
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!systemRef.current) return;
+    if (eraseModeRef.current) {
+      eraseDragRef.current = true;
+      lastEraseIndexRef.current = null;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      eraseAtPointer(event.currentTarget, event.clientX);
+      return;
+    }
+
     const x = worldXFromPointer(event.currentTarget, event.clientX);
     const target = nearestRulerHandle(rulerRef.current, x);
     if (!target) return;
@@ -424,6 +479,12 @@ export default function WaveSim() {
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (eraseDragRef.current) {
+      eraseAtPointer(event.currentTarget, event.clientX);
+      return;
+    }
+    if (eraseModeRef.current) return;
+
     const x = worldXFromPointer(event.currentTarget, event.clientX);
     if (rulerDragRef.current) {
       updateRulerFromPointer(rulerDragRef.current, x);
@@ -438,12 +499,33 @@ export default function WaveSim() {
   };
 
   const handlePointerEnd = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (rulerDragRef.current && event.currentTarget.hasPointerCapture(event.pointerId)) {
+    if (
+      (rulerDragRef.current || eraseDragRef.current) &&
+      event.currentTarget.hasPointerCapture(event.pointerId)
+    ) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
+    eraseDragRef.current = false;
+    lastEraseIndexRef.current = null;
     rulerDragRef.current = null;
     rulerHoverRef.current = null;
     setRulerHover(null);
+  };
+
+  const springIndexFromPointer = (canvas: HTMLCanvasElement, clientX: number): number => {
+    const worldX = worldXFromPointer(canvas, clientX);
+    const system = systemRef.current;
+    const first = system ? system.restX[0] : 45;
+    return clamp(Math.floor((worldX - first) / SPACING), 0, SPRING_COUNT - 1);
+  };
+
+  const eraseAtPointer = (canvas: HTMLCanvasElement, clientX: number) => {
+    const system = systemRef.current;
+    if (!system) return;
+    const index = springIndexFromPointer(canvas, clientX);
+    const last = lastEraseIndexRef.current;
+    eraseSprings(system, last ?? index, index);
+    lastEraseIndexRef.current = index;
   };
 
   const changeFrequency = (event: ChangeEvent<HTMLInputElement>) => {
@@ -453,6 +535,8 @@ export default function WaveSim() {
     if (!system) return;
     setFrequency(system, value);
     if (continuousRef.current) setContinuous(system, true);
+    const oscillator = oscillatorRef.current;
+    if (oscillator) oscillator.frequency.value = value * SOUND_FREQUENCY_SCALE;
   };
 
   const changeAmplitude = (event: ChangeEvent<HTMLInputElement>) => {
@@ -505,6 +589,45 @@ export default function WaveSim() {
     if (systemRef.current) setContinuous(systemRef.current, next);
   };
 
+  const toggleEraseMode = () => {
+    const next = !eraseModeRef.current;
+    eraseModeRef.current = next;
+    eraseDragRef.current = false;
+    lastEraseIndexRef.current = null;
+    rulerDragRef.current = null;
+    rulerHoverRef.current = null;
+    setRulerHover(null);
+    setEraseMode(next);
+  };
+
+  const toggleSound = async () => {
+    if (soundOn) {
+      setSoundOn(false);
+      await stopSound();
+      return;
+    }
+
+    try {
+      const context = new AudioContext();
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.type = "sine";
+      oscillator.frequency.value = frequency * SOUND_FREQUENCY_SCALE;
+      gain.gain.value = SOUND_GAIN;
+      oscillator.connect(gain);
+      gain.connect(context.destination);
+      oscillator.start();
+      if (context.state === "suspended") await context.resume();
+      audioContextRef.current = context;
+      oscillatorRef.current = oscillator;
+      gainRef.current = gain;
+      setSoundOn(true);
+    } catch {
+      setSoundOn(false);
+      await stopSound();
+    }
+  };
+
   const togglePaused = () => {
     const next = !pausedRef.current;
     pausedRef.current = next;
@@ -529,7 +652,7 @@ export default function WaveSim() {
           role="img"
           aria-label={`Fileira de bolas ligadas por molas; a bola destacada oscila quando a onda passa; régua medindo ${rulerFormat.format(rulerReading)} unidades`}
           className={`block h-auto w-full touch-none rounded-lg border border-primary/25 bg-background ${
-            rulerHover ? "cursor-ew-resize" : "cursor-default"
+            eraseMode ? "cursor-cell" : rulerHover ? "cursor-ew-resize" : "cursor-default"
           }`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -544,7 +667,8 @@ export default function WaveSim() {
         />
         <p className="mt-4 font-mono text-xs leading-relaxed text-foreground/65">
           Cada bola só vai e volta. Quem atravessa a fila é a perturbação. Arraste as marcas laranjas
-          da régua para medir o comprimento de onda.
+          da régua para medir o comprimento de onda. Com apagar trecho ativo, arraste na fila para criar
+          vácuo.
         </p>
       </section>
 
@@ -563,6 +687,12 @@ export default function WaveSim() {
           </button>
           <button type="button" onClick={toggleContinuousSource} className={buttonClass(continuous)}>
             Fonte contínua
+          </button>
+          <button type="button" onClick={() => void toggleSound()} className={buttonClass(soundOn)}>
+            {soundOn ? "Desligar som" : "Ligar som"}
+          </button>
+          <button type="button" onClick={toggleEraseMode} className={buttonClass(eraseMode)}>
+            Apagar trecho
           </button>
         </div>
 
