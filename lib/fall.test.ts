@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DT,
+  PLANET_GRAVITIES,
   SLOW_TIME_SCALE,
   TRAIL_INTERVAL,
   createFallState,
@@ -128,5 +129,41 @@ describe("free fall", () => {
 
     expect(light.landed).toBe(true);
     expect(heavy.landing).toEqual(light.landing);
+  });
+
+  it("falls slower and reaches farther on the Moon", () => {
+    const earthFall = createFallState();
+    const moonFall = createFallState({ gravity: PLANET_GRAVITIES.moon });
+    dropFall(earthFall);
+    dropFall(moonFall);
+    advance(earthFall, 1);
+    advance(moonFall, 1);
+
+    expect(moonFall.velocity).toBeLessThan(earthFall.velocity);
+    expect(distanceFallen(moonFall)).toBeLessThan(distanceFallen(earthFall));
+
+    const earthLaunch = createFallState({ height: 0, angleDeg: 45, speed: 20 });
+    const moonLaunch = createFallState({
+      height: 0,
+      angleDeg: 45,
+      speed: 20,
+      gravity: PLANET_GRAVITIES.moon,
+    });
+    dropFall(earthLaunch);
+    dropFall(moonLaunch);
+
+    for (
+      let index = 0;
+      index < 20000 && (!earthLaunch.landed || !moonLaunch.landed);
+      index += 1
+    ) {
+      stepFall(earthLaunch);
+      stepFall(moonLaunch);
+    }
+
+    expect(earthLaunch.landing).not.toBeNull();
+    expect(moonLaunch.landing).not.toBeNull();
+    expect(moonLaunch.landing!.time).toBeGreaterThan(earthLaunch.landing!.time);
+    expect(moonLaunch.landing!.x).toBeGreaterThan(earthLaunch.landing!.x);
   });
 });

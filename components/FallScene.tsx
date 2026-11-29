@@ -6,13 +6,14 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
   DRAG_COEFFICIENTS,
   DT,
-  GRAVITY,
   MAX_FRAME_DELTA,
   MAX_STEPS_PER_FRAME,
+  PLANET_GRAVITIES,
   SLOW_TIME_SCALE,
   START_HEIGHT,
   configureAir,
   configureLaunch,
+  configurePlanet,
   createFallState,
   DEFAULT_MASS,
   DEFAULT_SHAPE,
@@ -22,7 +23,10 @@ import {
   togglePauseFall,
   type DragShape,
   type FallState,
+  type Planet,
+  type VelocitySample,
 } from "@/lib/fall";
+import FallVelocityGraph from "./FallVelocityGraph";
 
 const BALL_RADIUS = 0.5;
 const FLOOR_SIZE = 100;
@@ -109,6 +113,20 @@ const SHAPE_LABELS: Record<DragShape, string> = {
 
 const SHAPE_OPTIONS: DragShape[] = ["sphere", "feather", "brick"];
 
+const PLANET_LABELS: Record<Planet, string> = {
+  earth: "Terra",
+  moon: "Lua",
+  jupiter: "Júpiter",
+};
+
+const PLANET_OPTIONS: Planet[] = ["earth", "moon", "jupiter"];
+
+const PLANET_FLOOR_COLORS: Record<Planet, number> = {
+  earth: 0x0d3b2e,
+  moon: 0x12362f,
+  jupiter: 0x2a3522,
+};
+
 const valueFormat = new Intl.NumberFormat("pt-BR", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -130,10 +148,12 @@ type Panel = {
   air: boolean;
   mass: number;
   shape: DragShape;
+  gravity: number;
+  velocitySamples: VelocitySample[];
 };
 
-function terminalSpeed(mass: number, shape: DragShape): number {
-  return Math.sqrt((GRAVITY * mass) / DRAG_COEFFICIENTS[shape]);
+function terminalSpeed(mass: number, shape: DragShape, gravity: number): number {
+  return Math.sqrt((gravity * mass) / DRAG_COEFFICIENTS[shape]);
 }
 
 function panelFromState(state: FallState): Panel {
@@ -154,6 +174,8 @@ function panelFromState(state: FallState): Panel {
     air: state.air,
     mass: state.mass,
     shape: state.shape,
+    gravity: state.gravity,
+    velocitySamples: [...state.velocitySamples],
   };
 }
 
@@ -322,6 +344,7 @@ export default function FallScene() {
   const resetClockRef = useRef<() => void>(() => {});
   const resetCameraRef = useRef<() => void>(() => {});
   const updateLauncherRef = useRef<(angleDeg: number) => void>(() => {});
+  const updatePlanetRef = useRef<(planet: Planet) => void>(() => {});
   const slowMotionRef = useRef(false);
   const trailRef = useRef(true);
   const angleRef = useRef(DEFAULT_ANGLE);
@@ -329,6 +352,7 @@ export default function FallScene() {
   const airRef = useRef(false);
   const massRef = useRef(DEFAULT_MASS);
   const shapeRef = useRef<DragShape>(DEFAULT_SHAPE);
+  const planetRef = useRef<Planet>("earth");
   const [slowMotion, setSlowMotion] = useState(false);
   const [trail, setTrail] = useState(true);
   const [angle, setAngle] = useState(DEFAULT_ANGLE);
@@ -336,6 +360,7 @@ export default function FallScene() {
   const [air, setAir] = useState(false);
   const [mass, setMass] = useState(DEFAULT_MASS);
   const [shape, setShape] = useState<DragShape>(DEFAULT_SHAPE);
+  const [planet, setPlanet] = useState<Planet>("earth");
   const [panel, setPanel] = useState<Panel>(() =>
     panelFromState(
       createFallState({
@@ -344,6 +369,7 @@ export default function FallScene() {
         air: false,
         mass: DEFAULT_MASS,
         shape: DEFAULT_SHAPE,
+        gravity: PLANET_GRAVITIES.earth,
       }),
     ),
   );
@@ -358,6 +384,7 @@ export default function FallScene() {
       air: airRef.current,
       mass: massRef.current,
       shape: shapeRef.current,
+      gravity: PLANET_GRAVITIES[planetRef.current],
     });
     stateRef.current = state;
 
@@ -406,10 +433,11 @@ export default function FallScene() {
     sunlight.shadow.bias = SHADOW_BIAS;
     scene.add(sunlight);
 
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(FLOOR_SIZE, FLOOR_SIZE),
-      new THREE.MeshStandardMaterial({ color: COLORS.panel, roughness: FLOOR_ROUGHNESS }),
-    );
+    const floorMaterial = new THREE.MeshStandardMaterial({
+      color: PLANET_FLOOR_COLORS[planetRef.current],
+      roughness: FLOOR_ROUGHNESS,
+    });
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(FLOOR_SIZE, FLOOR_SIZE), floorMaterial);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     scene.add(floor);
@@ -559,6 +587,10 @@ export default function FallScene() {
       renderer.setSize(width, height);
     };
 
+    updatePlanetRef.current = (nextPlanet) => {
+      floorMaterial.color.setHex(PLANET_FLOOR_COLORS[nextPlanet]);
+    };
+
     const publish = () => setPanel(panelFromState(state));
     publishRef.current = publish;
     publish();
@@ -644,6 +676,7 @@ export default function FallScene() {
       resetClockRef.current = () => {};
       resetCameraRef.current = () => {};
       updateLauncherRef.current = () => {};
+      updatePlanetRef.current = () => {};
     };
   }, []);
 
@@ -710,6 +743,18 @@ export default function FallScene() {
     applyAirSettings();
   };
 
+  const handlePlanet = (nextPlanet: Planet) => {
+    planetRef.current = nextPlanet;
+    setPlanet(nextPlanet);
+    updatePlanetRef.current(nextPlanet);
+
+    const state = stateRef.current;
+    if (!state) return;
+    configurePlanet(state, PLANET_GRAVITIES[nextPlanet]);
+    resetClockRef.current();
+    publishRef.current();
+  };
+
   const handleAngle = (event: ChangeEvent<HTMLInputElement>) => {
     const nextAngle = Number(event.target.value);
     angleRef.current = nextAngle;
@@ -736,22 +781,23 @@ export default function FallScene() {
   };
 
   return (
-    <section className="relative min-h-[34rem] flex-1 overflow-hidden rounded-xl border border-primary/30 bg-background">
-      <div
-        ref={stageRef}
-        role="img"
-        aria-label="Cena 3D do lançamento e da queda"
-        className="absolute inset-0"
-      />
-      <p className="pointer-events-none absolute bottom-4 left-4 z-10 border border-secondary/30 bg-surface/70 px-3 py-2 font-mono text-xs text-foreground/70">
-        arraste para girar · pinça para aproximar
-      </p>
-      <p
-        aria-live="polite"
-        className="pointer-events-none absolute left-4 top-4 z-10 border border-secondary/30 bg-surface/70 px-3 py-2 font-mono text-xs text-primary"
-      >
-        {panel.status}
-      </p>
+    <div className="flex flex-col gap-5">
+      <section className="relative min-h-[34rem] flex-1 overflow-hidden rounded-xl border border-primary/30 bg-background">
+        <div
+          ref={stageRef}
+          role="img"
+          aria-label="Cena 3D do lançamento e da queda"
+          className="absolute inset-0"
+        />
+        <p className="pointer-events-none absolute bottom-4 left-4 z-10 border border-secondary/30 bg-surface/70 px-3 py-2 font-mono text-xs text-foreground/70">
+          arraste para girar · pinça para aproximar
+        </p>
+        <p
+          aria-live="polite"
+          className="pointer-events-none absolute left-4 top-4 z-10 border border-secondary/30 bg-surface/70 px-3 py-2 font-mono text-xs text-primary"
+        >
+          {panel.status}
+        </p>
 
       <aside className="card-glow absolute right-4 top-4 z-20 max-h-[calc(100%-2rem)] w-[min(23rem,calc(100%-2rem))] overflow-y-auto rounded-xl border border-secondary/50 bg-surface/95 p-5 shadow-xl shadow-primary/5">
         <h2 className="font-mono text-lg font-bold tracking-tight text-primary">
@@ -762,6 +808,22 @@ export default function FallScene() {
         </p>
 
         <div className="mt-4 grid gap-3 border-t border-primary/20 pt-4">
+          <div>
+            <span className="font-mono text-xs text-foreground/80">Planeta</span>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {PLANET_OPTIONS.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => handlePlanet(option)}
+                  aria-pressed={planet === option}
+                  className={buttonClass(planet === option)}
+                >
+                  {PLANET_LABELS[option]}
+                </button>
+              ))}
+            </div>
+          </div>
           <Slider
             label="Ângulo"
             value={angle}
@@ -816,7 +878,7 @@ export default function FallScene() {
           {panel.air ? (
             <Reading
               label="velocidade terminal"
-              value={`${format(terminalSpeed(panel.mass, panel.shape))} m/s`}
+              value={`${format(terminalSpeed(panel.mass, panel.shape, panel.gravity))} m/s`}
             />
           ) : null}
         </dl>
@@ -866,10 +928,12 @@ export default function FallScene() {
 
         <p className="mt-4 border-t border-primary/20 pt-3 font-mono text-xs text-foreground/70">
           {panel.air
-            ? `g = ${GRAVITY} m/s² · ar: ${SHAPE_LABELS[panel.shape]} · k = ${format(DRAG_COEFFICIENTS[panel.shape])} · m = ${panel.mass} kg`
-            : `g = ${GRAVITY} m/s² · sem resistência do ar`}
+            ? `g = ${format(panel.gravity)} m/s² · ar: ${SHAPE_LABELS[panel.shape]} · k = ${format(DRAG_COEFFICIENTS[panel.shape])} · m = ${panel.mass} kg`
+            : `g = ${format(panel.gravity)} m/s² · sem resistência do ar`}
         </p>
       </aside>
     </section>
+    <FallVelocityGraph samples={panel.velocitySamples} />
+  </div>
   );
 }
