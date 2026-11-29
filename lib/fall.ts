@@ -6,6 +6,17 @@ export const TRAIL_STEPS = Math.round(TRAIL_INTERVAL / DT);
 export const SLOW_TIME_SCALE = 0.25;
 export const MAX_FRAME_DELTA = 0.1;
 export const MAX_STEPS_PER_FRAME = 30;
+export type DragShape = "sphere" | "feather" | "brick";
+
+export const MIN_MASS = 0.1;
+export const DEFAULT_MASS = 1;
+export const DEFAULT_SHAPE: DragShape = "sphere";
+
+export const DRAG_COEFFICIENTS: Record<DragShape, number> = {
+  sphere: 0.05,
+  feather: 2,
+  brick: 0.01,
+};
 
 export type TrailPoint = {
   x: number;
@@ -24,6 +35,9 @@ export type LaunchSetup = {
   height?: number;
   angleDeg?: number;
   speed?: number;
+  air?: boolean;
+  mass?: number;
+  shape?: DragShape;
 };
 
 export type FallState = {
@@ -44,6 +58,9 @@ export type FallState = {
   range: number;
   trailPoints: TrailPoint[];
   landing: LandingPoint | null;
+  air: boolean;
+  mass: number;
+  shape: DragShape;
 };
 
 function launchComponents(angleDeg: number, speed: number): { vx: number; vy: number } {
@@ -62,6 +79,9 @@ export function createFallState(setup: LaunchSetup = {}): FallState {
   const initialHeight = setup.height ?? START_HEIGHT;
   const angleDeg = setup.angleDeg ?? 0;
   const speed = setup.speed ?? 0;
+  const air = setup.air ?? false;
+  const mass = Math.max(MIN_MASS, setup.mass ?? DEFAULT_MASS);
+  const shape = setup.shape ?? DEFAULT_SHAPE;
   const { vx, vy } = launchComponents(angleDeg, speed);
 
   return {
@@ -82,6 +102,9 @@ export function createFallState(setup: LaunchSetup = {}): FallState {
     range: 0,
     trailPoints: [{ x: 0, y: initialHeight }],
     landing: null,
+    air,
+    mass,
+    shape,
   };
 }
 
@@ -111,6 +134,18 @@ export function configureLaunch(state: FallState, angleDeg: number, speed: numbe
   resetFall(state);
 }
 
+export function configureAir(
+  state: FallState,
+  air: boolean,
+  mass: number,
+  shape: DragShape,
+): void {
+  state.air = air;
+  state.mass = Math.max(MIN_MASS, mass);
+  state.shape = shape;
+  resetFall(state);
+}
+
 export function dropFall(state: FallState): void {
   if (state.running || state.landed) return;
   if (state.time === 0) state.trail.push(state.height);
@@ -135,7 +170,14 @@ export function stepFall(state: FallState, dt = DT): void {
   const previousY = state.height;
   const previousTime = state.time;
 
-  state.vy -= GRAVITY * dt;
+  if (state.air) {
+    const speed = Math.hypot(state.vx, state.vy);
+    const drag = (DRAG_COEFFICIENTS[state.shape] * speed) / state.mass;
+    state.vx -= drag * state.vx * dt;
+    state.vy -= (GRAVITY + drag * state.vy) * dt;
+  } else {
+    state.vy -= GRAVITY * dt;
+  }
   state.x += state.vx * dt;
   state.height += state.vy * dt;
   state.time += dt;

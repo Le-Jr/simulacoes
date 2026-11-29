@@ -4,17 +4,23 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import {
+  DRAG_COEFFICIENTS,
   DT,
+  GRAVITY,
   MAX_FRAME_DELTA,
   MAX_STEPS_PER_FRAME,
   SLOW_TIME_SCALE,
   START_HEIGHT,
+  configureAir,
   configureLaunch,
   createFallState,
+  DEFAULT_MASS,
+  DEFAULT_SHAPE,
   dropFall,
   resetFall,
   stepFall,
   togglePauseFall,
+  type DragShape,
   type FallState,
 } from "@/lib/fall";
 
@@ -69,6 +75,8 @@ const PANEL_INTERVAL_MS = 100;
 const DEFAULT_ANGLE = 45;
 const DEFAULT_SPEED = 20;
 const MAX_SPEED = 25;
+const MAX_MASS = 100;
+const MASS_STEP = 1;
 const BARREL_LENGTH = 2;
 const BARREL_RADIUS = 0.14;
 const SUPPORT_RADIUS = 0.1;
@@ -93,6 +101,14 @@ const COLORS = {
   orange: 0xffb347,
 };
 
+const SHAPE_LABELS: Record<DragShape, string> = {
+  sphere: "Esfera",
+  feather: "Pena",
+  brick: "Tijolo",
+};
+
+const SHAPE_OPTIONS: DragShape[] = ["sphere", "feather", "brick"];
+
 const valueFormat = new Intl.NumberFormat("pt-BR", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -111,7 +127,14 @@ type Panel = {
   canDrop: boolean;
   canPause: boolean;
   pauseLabel: string;
+  air: boolean;
+  mass: number;
+  shape: DragShape;
 };
+
+function terminalSpeed(mass: number, shape: DragShape): number {
+  return Math.sqrt((GRAVITY * mass) / DRAG_COEFFICIENTS[shape]);
+}
 
 function panelFromState(state: FallState): Panel {
   let status = "Pronto para lançar";
@@ -128,6 +151,9 @@ function panelFromState(state: FallState): Panel {
     canDrop: !state.running && !state.landed,
     canPause: !state.landed && (state.time > 0 || state.running),
     pauseLabel: state.time > 0 && !state.running ? "Continuar" : "Pausar",
+    air: state.air,
+    mass: state.mass,
+    shape: state.shape,
   };
 }
 
@@ -300,19 +326,39 @@ export default function FallScene() {
   const trailRef = useRef(true);
   const angleRef = useRef(DEFAULT_ANGLE);
   const speedRef = useRef(DEFAULT_SPEED);
+  const airRef = useRef(false);
+  const massRef = useRef(DEFAULT_MASS);
+  const shapeRef = useRef<DragShape>(DEFAULT_SHAPE);
   const [slowMotion, setSlowMotion] = useState(false);
   const [trail, setTrail] = useState(true);
   const [angle, setAngle] = useState(DEFAULT_ANGLE);
   const [speed, setSpeed] = useState(DEFAULT_SPEED);
+  const [air, setAir] = useState(false);
+  const [mass, setMass] = useState(DEFAULT_MASS);
+  const [shape, setShape] = useState<DragShape>(DEFAULT_SHAPE);
   const [panel, setPanel] = useState<Panel>(() =>
-    panelFromState(createFallState({ angleDeg: DEFAULT_ANGLE, speed: DEFAULT_SPEED })),
+    panelFromState(
+      createFallState({
+        angleDeg: DEFAULT_ANGLE,
+        speed: DEFAULT_SPEED,
+        air: false,
+        mass: DEFAULT_MASS,
+        shape: DEFAULT_SHAPE,
+      }),
+    ),
   );
 
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
 
-    const state = createFallState({ angleDeg: angleRef.current, speed: speedRef.current });
+    const state = createFallState({
+      angleDeg: angleRef.current,
+      speed: speedRef.current,
+      air: airRef.current,
+      mass: massRef.current,
+      shape: shapeRef.current,
+    });
     stateRef.current = state;
 
     const scene = new THREE.Scene();
@@ -637,6 +683,33 @@ export default function FallScene() {
     setTrail(event.target.checked);
   };
 
+  const applyAirSettings = () => {
+    const state = stateRef.current;
+    if (!state) return;
+    configureAir(state, airRef.current, massRef.current, shapeRef.current);
+    resetClockRef.current();
+    publishRef.current();
+  };
+
+  const handleAir = (event: ChangeEvent<HTMLInputElement>) => {
+    airRef.current = event.target.checked;
+    setAir(event.target.checked);
+    applyAirSettings();
+  };
+
+  const handleMass = (event: ChangeEvent<HTMLInputElement>) => {
+    const nextMass = Number(event.target.value);
+    massRef.current = nextMass;
+    setMass(nextMass);
+    applyAirSettings();
+  };
+
+  const handleShape = (nextShape: DragShape) => {
+    shapeRef.current = nextShape;
+    setShape(nextShape);
+    applyAirSettings();
+  };
+
   const handleAngle = (event: ChangeEvent<HTMLInputElement>) => {
     const nextAngle = Number(event.target.value);
     angleRef.current = nextAngle;
@@ -707,6 +780,32 @@ export default function FallScene() {
             unit=" m/s"
             onChange={handleSpeed}
           />
+          <Toggle label="Ar" checked={air} onChange={handleAir} />
+          <Slider
+            label="Massa"
+            value={mass}
+            minimum={1}
+            maximum={MAX_MASS}
+            step={MASS_STEP}
+            unit=" kg"
+            onChange={handleMass}
+          />
+          <div>
+            <span className="font-mono text-xs text-foreground/80">Forma</span>
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              {SHAPE_OPTIONS.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => handleShape(option)}
+                  aria-pressed={shape === option}
+                  className={buttonClass(shape === option)}
+                >
+                  {SHAPE_LABELS[option]}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
         <dl className="mt-4 border border-secondary/30 px-4 py-2">
@@ -714,6 +813,12 @@ export default function FallScene() {
           <Reading label="alcance" value={`${format(panel.range)} m`} highlight />
           <Reading label="altura máxima" value={`${format(panel.maxHeight)} m`} />
           <Reading label="velocidade" value={`${format(panel.velocity)} m/s`} />
+          {panel.air ? (
+            <Reading
+              label="velocidade terminal"
+              value={`${format(terminalSpeed(panel.mass, panel.shape))} m/s`}
+            />
+          ) : null}
         </dl>
 
         <div className="mt-4 grid grid-cols-2 gap-2">
@@ -760,7 +865,9 @@ export default function FallScene() {
         </div>
 
         <p className="mt-4 border-t border-primary/20 pt-3 font-mono text-xs text-foreground/70">
-          g = 10 m/s² · sem resistência do ar
+          {panel.air
+            ? `g = ${GRAVITY} m/s² · ar: ${SHAPE_LABELS[panel.shape]} · k = ${format(DRAG_COEFFICIENTS[panel.shape])} · m = ${panel.mass} kg`
+            : `g = ${GRAVITY} m/s² · sem resistência do ar`}
         </p>
       </aside>
     </section>

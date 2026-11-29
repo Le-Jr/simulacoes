@@ -105,4 +105,28 @@ describe("free fall", () => {
     expect(range45).toBeGreaterThan(range60 * 1.01);
     expect(Math.abs(range30 - range60) / average).toBeLessThanOrEqual(0.01);
   });
+
+  it("stops growing at terminal speed with air", () => {
+    const state = createFallState({ height: 500, air: true });
+    dropFall(state);
+    advance(state, 20);
+    const earlierSpeed = state.velocity;
+    advance(state, 1);
+
+    expect(state.landed).toBe(false);
+    expect(state.velocity).toBeGreaterThan(10);
+    expect(Math.abs(state.velocity - earlierSpeed)).toBeLessThan(0.1);
+  });
+
+  it("lands 1 kg and 100 kg together without air", () => {
+    const light = createFallState({ mass: 1 });
+    const heavy = createFallState({ mass: 100 });
+    dropFall(light);
+    dropFall(heavy);
+    advance(light, 2);
+    advance(heavy, 2);
+
+    expect(light.landed).toBe(true);
+    expect(heavy.landing).toEqual(light.landing);
+  });
 });
