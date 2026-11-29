@@ -1,13 +1,9 @@
-export type Mode = "off" | "heat" | "cool" | "fastCool";
+import { compact, computeForces, step as stepWorld } from "@/lib/engine";
+import type { Pair, PairForce, Particle, Rule, World } from "@/lib/engine";
 
-export type Particle = {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  mass: number;
-  radius: number;
-};
+export type { Particle } from "@/lib/engine";
+
+export type Mode = "off" | "heat" | "cool" | "fastCool";
 
 export type System = {
   particles: Particle[];
@@ -164,117 +160,83 @@ export function createSystem(
   };
 }
 
-function computeForces(system: System): number {
-  const {
-    particles,
-    grid,
-    fx,
-    fy,
-    closeNeighborCounts,
-    vapor,
-    freeSurfaceY,
-    cellsX,
-    cellsY,
-    cellWidth,
-    cellHeight,
-    epsilon,
-    giantIndex,
-  } = system;
-  fx.fill(0);
-  fy.fill(0);
-  closeNeighborCounts.fill(0);
-
-  for (const cell of grid) cell.length = 0;
-  for (let i = 0; i < particles.length; i++) {
-    const cx = Math.min(cellsX - 1, Math.max(0, Math.floor(particles[i].x / cellWidth)));
-    const cy = Math.min(cellsY - 1, Math.max(0, Math.floor(particles[i].y / cellHeight)));
-    grid[cy * cellsX + cx].push(i);
-  }
-
-  let potential = 0;
-  const addPair = (i: number, j: number, pairSigma: number): void => {
-    const dx = particles[i].x - particles[j].x;
-    const dy = particles[i].y - particles[j].y;
+function makeRule(system: System, mode: Mode, wind: boolean): Rule {
+  const pairRule = (a: Particle, b: Particle, i: number, j: number): PairForce => {
+    const dx = a.x - b.x;
+    const dy = a.y - b.y;
     const distanceSquared = dx * dx + dy * dy;
+    const pairSigma = a.radius + b.radius;
     const cutoff = CUTOFF_FACTOR * pairSigma;
-    if (distanceSquared >= cutoff * cutoff) return;
+    if (distanceSquared >= cutoff * cutoff) return { x: 0, y: 0, potential: 0 };
+
     const neighborRadius = VAPOR_NEIGHBOR_RADIUS_FACTOR * pairSigma;
     if (distanceSquared < neighborRadius * neighborRadius) {
-      closeNeighborCounts[i] += 1;
-      closeNeighborCounts[j] += 1;
+      system.closeNeighborCounts[i] += 1;
+      system.closeNeighborCounts[j] += 1;
     }
+
     const r = Math.max(Math.sqrt(distanceSquared), MIN_DISTANCE_FACTOR * pairSigma);
-    const magnitude = Math.min(pairForce(r, epsilon, pairSigma), MAX_FORCE) / r;
-    const forceX = magnitude * dx;
-    const forceY = magnitude * dy;
-    fx[i] += forceX;
-    fy[i] += forceY;
-    fx[j] -= forceX;
-    fy[j] -= forceY;
-    potential += pairPotential(r, epsilon, pairSigma);
+    const magnitude = Math.min(pairForce(r, system.epsilon, pairSigma), MAX_FORCE) / r;
+    return {
+      x: magnitude * dx,
+      y: magnitude * dy,
+      potential: pairPotential(r, system.epsilon, pairSigma),
+    };
   };
 
-  for (let cy = 0; cy < cellsY; cy++) {
-    for (let cx = 0; cx < cellsX; cx++) {
-      const cell = grid[cy * cellsX + cx];
-      for (let a = 0; a < cell.length; a++) {
-        const i = cell[a];
-        if (i === giantIndex) continue;
-        for (let oy = -1; oy <= 1; oy++) {
-          const ny = cy + oy;
-          if (ny < 0 || ny >= cellsY) continue;
-          for (let ox = -1; ox <= 1; ox++) {
-            const nx = cx + ox;
-            if (nx < 0 || nx >= cellsX) continue;
-            const other = grid[ny * cellsX + nx];
-            for (let b = 0; b < other.length; b++) {
-              const j = other[b];
-              if (j <= i || j === giantIndex) continue;
-              addPair(i, j, particles[i].radius + particles[j].radius);
-            }
-          }
-        }
+  return Object.assign(pairRule, {
+    reset: (): void => {
+      system.closeNeighborCounts.fill(0);
+    },
+    excludeFromGrid: (_world: World, i: number): boolean => i === system.giantIndex,
+    extraPairs: (world: World): readonly Pair[] => {
+      if (system.giantIndex < 0) return [];
+      const giant = system.giantIndex;
+      const pairs: Pair[] = [];
+      for (let j = 0; j < world.particles.length; j++) {
+        if (j !== giant) pairs.push([giant, j]);
       }
-    }
-  }
-
-  if (giantIndex >= 0) {
-    for (let j = 0; j < particles.length; j++) {
-      if (j !== giantIndex) {
-        addPair(giantIndex, j, particles[giantIndex].radius + particles[j].radius);
+      return pairs;
+    },
+    afterForces: (world: World): void => {
+      let vaporCount = 0;
+      for (let i = 0; i < world.particles.length; i++) {
+        const isVapor =
+          system.closeNeighborCounts[i] === 0 && world.particles[i].y < system.freeSurfaceY ? 1 : 0;
+        system.vapor[i] = isVapor;
+        vaporCount += isVapor;
       }
-    }
-  }
+      system.vaporCount = vaporCount;
+    },
+    velocityFactor: (_world: World, dt: number): number => {
+      const { vapor, previousVapor } = system;
+      for (let i = 0; i < vapor.length; i++) {
+        if (vapor[i] && !previousVapor[i]) system.evaporated += 1;
+        previousVapor[i] = vapor[i];
+      }
 
-  let vaporCount = 0;
-  for (let i = 0; i < particles.length; i++) {
-    const isVapor = closeNeighborCounts[i] === 0 && particles[i].y < freeSurfaceY ? 1 : 0;
-    vapor[i] = isVapor;
-    vaporCount += isVapor;
-  }
-  system.vaporCount = vaporCount;
-
-  return potential;
-}
-
-function compactSystem(system: System, removed: number[]): void {
-  const removedSet = new Set(removed);
-  const keep: number[] = [];
-  for (let index = 0; index < system.particles.length; index++) {
-    if (!removedSet.has(index)) keep.push(index);
-  }
-
-  const nextIndex = new Map<number, number>();
-  keep.forEach((index, position) => nextIndex.set(index, position));
-
-  system.particles = keep.map((index) => system.particles[index]);
-  system.closeNeighborCounts = Uint8Array.from(keep, (index) => system.closeNeighborCounts[index]);
-  system.vapor = Uint8Array.from(keep, (index) => system.vapor[index]);
-  system.previousVapor = Uint8Array.from(keep, (index) => system.previousVapor[index]);
-  system.fx = new Float64Array(keep.length);
-  system.fy = new Float64Array(keep.length);
-  system.giantIndex = system.giantIndex >= 0 ? (nextIndex.get(system.giantIndex) ?? -1) : -1;
-  system.vaporCount = system.vapor.reduce((sum, value) => sum + value, 0);
+      const temperature = meanTemperature(system);
+      if (mode === "off" || temperature <= 0) return 1;
+      const coolingRate = mode === "cool" ? COOL_PER_TIME : FAST_COOL_PER_TIME;
+      const change = (mode === "heat" ? HEAT_PER_TIME : -coolingRate) * dt;
+      const target = Math.max(MIN_TEMPERATURE, temperature + change);
+      return Math.sqrt(target / temperature);
+    },
+    shouldRemove: (_world: World, i: number, nextY: number): boolean =>
+      wind && system.vapor[i] === 1 && nextY < system.particles[i].radius,
+    onRemove: (): void => {
+      system.removedByWind += 1;
+    },
+    reindex: (_world: World, keep: readonly number[]): void => {
+      system.closeNeighborCounts = Uint8Array.from(keep, (index) => system.closeNeighborCounts[index]);
+      system.vapor = Uint8Array.from(keep, (index) => system.vapor[index]);
+      system.previousVapor = Uint8Array.from(keep, (index) => system.previousVapor[index]);
+      const nextIndex = new Map<number, number>();
+      keep.forEach((index, position) => nextIndex.set(index, position));
+      system.giantIndex = system.giantIndex >= 0 ? (nextIndex.get(system.giantIndex) ?? -1) : -1;
+      system.vaporCount = system.vapor.reduce((sum, value) => sum + value, 0);
+    },
+  });
 }
 
 export function setGiant(system: System, enabled: boolean): void {
@@ -314,66 +276,13 @@ export function setGiant(system: System, enabled: boolean): void {
   }
 
   if (!enabled && system.giantIndex >= 0) {
-    compactSystem(system, [system.giantIndex]);
+    compact(system, [system.giantIndex], makeRule(system, "off", false));
     system.giantIndex = -1;
   }
 }
 
 export function step(system: System, dt: number, mode: Mode, wind = false): void {
-  computeForces(system);
-  const { particles, vapor, previousVapor, fx, fy } = system;
-
-  for (let i = 0; i < vapor.length; i++) {
-    if (vapor[i] && !previousVapor[i]) system.evaporated += 1;
-    previousVapor[i] = vapor[i];
-  }
-
-  const temperature = meanTemperature(system);
-  let factor = 1;
-  if (mode !== "off" && temperature > 0) {
-    const coolingRate = mode === "cool" ? COOL_PER_TIME : FAST_COOL_PER_TIME;
-    const change = (mode === "heat" ? HEAT_PER_TIME : -coolingRate) * dt;
-    const target = Math.max(MIN_TEMPERATURE, temperature + change);
-    factor = Math.sqrt(target / temperature);
-  }
-
-  const removed: number[] = [];
-  for (let i = 0; i < particles.length; i++) {
-    const particle = particles[i];
-    particle.vx = (particle.vx + (fx[i] / particle.mass) * dt) * factor;
-    particle.vy = (particle.vy + (fy[i] / particle.mass) * dt) * factor;
-    particle.x += particle.vx * dt;
-
-    const nextY = particle.y + particle.vy * dt;
-    if (wind && vapor[i] && nextY < particle.radius) {
-      removed.push(i);
-      system.removedByWind += 1;
-      continue;
-    }
-    particle.y = nextY;
-
-    const minX = particle.radius;
-    const maxX = system.width - particle.radius;
-    const minY = particle.radius;
-    const maxY = system.height - particle.radius;
-
-    if (particle.x < minX) {
-      particle.x = 2 * minX - particle.x;
-      particle.vx = -particle.vx;
-    } else if (particle.x > maxX) {
-      particle.x = 2 * maxX - particle.x;
-      particle.vx = -particle.vx;
-    }
-    if (particle.y < minY) {
-      particle.y = 2 * minY - particle.y;
-      particle.vy = -particle.vy;
-    } else if (particle.y > maxY) {
-      particle.y = 2 * maxY - particle.y;
-      particle.vy = -particle.vy;
-    }
-  }
-
-  if (removed.length > 0) compactSystem(system, removed);
+  stepWorld(system, makeRule(system, mode, wind), dt);
 }
 
 export function kineticEnergy(system: System): number {
@@ -401,5 +310,5 @@ export function meanLiquidTemperature(system: System): number {
 }
 
 export function totalEnergy(system: System): number {
-  return kineticEnergy(system) + computeForces(system);
+  return kineticEnergy(system) + computeForces(system, makeRule(system, "off", false));
 }
