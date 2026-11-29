@@ -1,0 +1,86 @@
+import { describe, expect, it } from "vitest";
+import {
+  DT,
+  SLOW_TIME_SCALE,
+  TRAIL_INTERVAL,
+  createFallState,
+  distanceFallen,
+  dropFall,
+  resetFall,
+  stepFall,
+  type FallState,
+} from "./fall";
+
+function advance(state: FallState, seconds: number): void {
+  const steps = Math.round(seconds / DT);
+  for (let index = 0; index < steps; index += 1) stepFall(state);
+}
+
+function droppedState(): FallState {
+  const state = createFallState();
+  dropFall(state);
+  return state;
+}
+
+describe("free fall", () => {
+  it("reaches 10 m/s and 5 m after one second", () => {
+    const state = droppedState();
+    advance(state, 1);
+
+    expect(state.time).toBeCloseTo(1, 1);
+    expect(state.velocity).toBeCloseTo(10, 1);
+    expect(distanceFallen(state)).toBeCloseTo(5, 1);
+    expect(state.landed).toBe(false);
+  });
+
+  it("lands at 20 m with 20 m/s after two seconds", () => {
+    const state = droppedState();
+    advance(state, 2);
+
+    expect(state.time).toBeCloseTo(2, 1);
+    expect(state.velocity).toBeCloseTo(20, 1);
+    expect(distanceFallen(state)).toBeCloseTo(20, 1);
+    expect(state.height).toBeCloseTo(0, 1);
+    expect(state.landed).toBe(true);
+  });
+
+  it("makes each trail gap larger than the previous one", () => {
+    const state = droppedState();
+    advance(state, 2);
+    const gaps = state.trail.slice(1).map((height, index) => state.trail[index] - height);
+
+    expect(state.trail.length).toBe(Math.round(2 / TRAIL_INTERVAL) + 1);
+    expect(gaps.length).toBeGreaterThan(1);
+    for (let index = 1; index < gaps.length; index += 1) {
+      expect(gaps[index]).toBeGreaterThan(gaps[index - 1]);
+    }
+  });
+
+  it("keeps the same numbers in slow motion at the same simulated time", () => {
+    const normal = droppedState();
+    const slow = droppedState();
+
+    for (let index = 0; index < Math.round(1 / DT); index += 1) stepFall(normal);
+    for (let index = 0; index < Math.round((4 * SLOW_TIME_SCALE) / DT); index += 1) {
+      stepFall(slow);
+    }
+
+    expect(slow.time).toBeCloseTo(normal.time, 1);
+    expect(slow.velocity).toBeCloseTo(normal.velocity, 1);
+    expect(distanceFallen(slow)).toBeCloseTo(distanceFallen(normal), 1);
+  });
+
+  it("puts everything back at the start on reset", () => {
+    const state = droppedState();
+    advance(state, 1);
+    resetFall(state);
+
+    expect(state.time).toBe(0);
+    expect(state.velocity).toBe(0);
+    expect(state.height).toBe(20);
+    expect(state.steps).toBe(0);
+    expect(state.running).toBe(false);
+    expect(state.landed).toBe(false);
+    expect(state.trail).toEqual([]);
+  });
+});
