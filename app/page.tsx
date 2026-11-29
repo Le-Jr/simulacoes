@@ -17,7 +17,6 @@ const simulations: Simulation[] = [
     title: "O ar empurra",
     description: "Descubra como o ar exerce pressão em todas as direções.",
     href: "/gas-pressure",
-    badge: "em breve",
   },
   {
     title: "Queda e lançamento",
