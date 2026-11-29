@@ -30,6 +30,7 @@ export type World = {
   cellsX?: number;
   cellsY?: number;
   grid?: number[][];
+  rightWallVelocity?: number;
 };
 
 export type Rule = {
@@ -42,6 +43,13 @@ export type Rule = {
   shouldRemove?: (world: World, i: number, nextY: number) => boolean;
   onRemove?: (world: World, i: number) => void;
   reindex?: (world: World, keep: readonly number[]) => void;
+  onWallHit?: (
+    world: World,
+    index: number,
+    side: "left" | "right",
+    incomingVelocity: number,
+    wallVelocity: number,
+  ) => void;
 };
 
 type GridState = {
@@ -184,11 +192,16 @@ export function step(world: World, rule: Rule, dt: number, pairs?: readonly Pair
     const maxY = height - particle.radius;
 
     if (particle.x < minX) {
+      const incomingVelocity = particle.vx;
       particle.x = 2 * minX - particle.x;
-      particle.vx = -particle.vx;
+      particle.vx = -incomingVelocity;
+      rule.onWallHit?.(world, i, "left", incomingVelocity, 0);
     } else if (particle.x > maxX) {
+      const incomingVelocity = particle.vx;
+      const wallVelocity = world.rightWallVelocity ?? 0;
       particle.x = 2 * maxX - particle.x;
-      particle.vx = -particle.vx;
+      particle.vx = 2 * wallVelocity - incomingVelocity;
+      rule.onWallHit?.(world, i, "right", incomingVelocity, wallVelocity);
     }
     if (particle.y < minY) {
       particle.y = 2 * minY - particle.y;

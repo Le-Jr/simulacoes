@@ -4,6 +4,8 @@ export const PARTICLE_COUNT = 150;
 export const MAX_PARTICLES = 600;
 export const BOX_WIDTH = 520;
 export const BOX_HEIGHT = 360;
+export const MIN_PISTON_X = 80;
+export const PISTON_STEP = BOX_WIDTH / 10;
 export const DT = 1 / 240;
 export const DEFAULT_TEMPERATURE = 300;
 export const MIN_TEMPERATURE = 100;
@@ -15,9 +17,15 @@ const RADIUS = 3.5;
 const TEMPERATURE_SCALE = 400;
 const CUTOFF = 2 * RADIUS + 0.5;
 const MIN_DISTANCE = 1e-6;
-const HIT_MARGIN = 1;
-const PRESSURE_SAMPLE_COUNT = 4;
+const MAX_PISTON_SPEED = 300;
+const PRESSURE_SAMPLE_COUNT = 8;
+const MAX_GRAPH_SAMPLES = 80;
 const DEFAULT_SEED = 0x51f15e;
+
+export type GasGraphSample = {
+  pressure: number;
+  volume: number;
+};
 
 export type GasSystem = World & {
   seed: number;
@@ -27,11 +35,10 @@ export type GasSystem = World & {
   windowImpulse: number;
   windowTime: number;
   pressureSamples: number[];
-  warmupSamples: number;
-  previousX: Float64Array;
-  previousY: Float64Array;
-  previousVx: Float64Array;
-  previousVy: Float64Array;
+  graphSamples: GasGraphSample[];
+  pistonX: number;
+  pistonTargetX: number;
+  pistonVx: number;
 };
 
 function clamp(value: number, minimum: number, maximum: number): number {
@@ -49,10 +56,6 @@ function random(system: GasSystem): number {
 function resizeBuffers(system: GasSystem, count: number): void {
   system.fx = new Float64Array(count);
   system.fy = new Float64Array(count);
-  system.previousX = new Float64Array(count);
-  system.previousY = new Float64Array(count);
-  system.previousVx = new Float64Array(count);
-  system.previousVy = new Float64Array(count);
 }
 
 function setParticleVelocity(system: GasSystem, particle: Particle, temperature: number): void {
@@ -91,6 +94,10 @@ export function meanTemperature(system: GasSystem): number {
   return energy / count / TEMPERATURE_SCALE;
 }
 
+export function gasVolume(system: GasSystem): number {
+  return system.width * system.height;
+}
+
 function rescaleToTemperature(system: GasSystem, temperature: number): void {
   const current = meanTemperature(system);
   if (current <= 0) {
@@ -110,7 +117,7 @@ function resetPressure(system: GasSystem): void {
   system.windowImpulse = 0;
   system.windowTime = 0;
   system.pressureSamples = [];
-  system.warmupSamples = 2;
+  system.pressure = 0;
 }
 
 export function createGasSystem(
@@ -126,6 +133,7 @@ export function createGasSystem(
     fx: new Float64Array(boundedCount),
     fy: new Float64Array(boundedCount),
     cutoff: CUTOFF,
+    rightWallVelocity: 0,
     seed: DEFAULT_SEED,
     targetTemperature: boundedTemperature,
     temperature: boundedTemperature,
@@ -133,11 +141,10 @@ export function createGasSystem(
     windowImpulse: 0,
     windowTime: 0,
     pressureSamples: [],
-    warmupSamples: 0,
-    previousX: new Float64Array(boundedCount),
-    previousY: new Float64Array(boundedCount),
-    previousVx: new Float64Array(boundedCount),
-    previousVy: new Float64Array(boundedCount),
+    graphSamples: [],
+    pistonX: BOX_WIDTH,
+    pistonTargetX: BOX_WIDTH,
+    pistonVx: 0,
   };
 
   const columns = Math.max(1, Math.ceil(Math.sqrt((boundedCount * BOX_WIDTH) / BOX_HEIGHT)));
@@ -175,7 +182,15 @@ export function setTemperature(system: GasSystem, temperature: number): void {
   resetPressure(system);
 }
 
-function makeRule(): Rule {
+export function setPistonTarget(system: GasSystem, targetX: number): void {
+  system.pistonTargetX = clamp(targetX, MIN_PISTON_X, BOX_WIDTH);
+}
+
+export function clearGasGraph(system: GasSystem): void {
+  system.graphSamples = [];
+}
+
+function makeRule(system: GasSystem, previousWidth: number): Rule {
   const pairRule = (a: Particle, b: Particle): { x: number; y: number } => {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
@@ -202,87 +217,59 @@ function makeRule(): Rule {
     const overlap = minimumDistance - distance;
     const correctionA = overlap * (inverseMassA / inverseMassSum);
     const correctionB = overlap * (inverseMassB / inverseMassSum);
-    a.x = clamp(a.x - nx * correctionA, a.radius, BOX_WIDTH - a.radius);
+    a.x = clamp(a.x - nx * correctionA, a.radius, Math.max(previousWidth - a.radius, a.radius));
     a.y = clamp(a.y - ny * correctionA, a.radius, BOX_HEIGHT - a.radius);
-    b.x = clamp(b.x + nx * correctionB, b.radius, BOX_WIDTH - b.radius);
+    b.x = clamp(b.x + nx * correctionB, b.radius, Math.max(previousWidth - b.radius, b.radius));
     b.y = clamp(b.y + ny * correctionB, b.radius, BOX_HEIGHT - b.radius);
 
     return { x: 0, y: 0 };
   };
 
+  const onWallHit: NonNullable<Rule["onWallHit"]> = (
+    world,
+    index,
+    _side,
+    incomingVelocity,
+    wallVelocity,
+  ) => {
+    const particle = world.particles[index];
+    system.windowImpulse += 2 * particle.mass * Math.abs(incomingVelocity - wallVelocity);
+  };
+
+  pairRule.onWallHit = onWallHit;
   return pairRule;
 }
 
 export function step(system: GasSystem, dt = DT): void {
   const count = system.particles.length;
-  if (system.previousX.length !== count) resizeBuffers(system, count);
+  if (system.fx.length !== count) resizeBuffers(system, count);
 
-  for (let index = 0; index < count; index += 1) {
-    const particle = system.particles[index];
-    system.previousX[index] = particle.x;
-    system.previousY[index] = particle.y;
-    system.previousVx[index] = particle.vx;
-    system.previousVy[index] = particle.vy;
-  }
+  const previousWidth = system.width;
+  const pistonDelta = clamp(
+    system.pistonTargetX - system.pistonX,
+    -MAX_PISTON_SPEED * dt,
+    MAX_PISTON_SPEED * dt,
+  );
+  system.pistonVx = pistonDelta / dt;
+  system.pistonX += pistonDelta;
+  system.width = system.pistonX;
+  system.rightWallVelocity = system.pistonVx;
 
-  stepWorld(system, makeRule(), dt);
+  stepWorld(system, makeRule(system, previousWidth), dt);
 
-  let hitImpulse = 0;
-  for (let index = 0; index < count; index += 1) {
-    const particle = system.particles[index];
-    const previousVx = system.previousVx[index];
-    const previousVy = system.previousVy[index];
-    const minX = particle.radius;
-    const maxX = system.width - particle.radius;
-    const minY = particle.radius;
-    const maxY = system.height - particle.radius;
-
-    if (
-      previousVx < 0 &&
-      particle.vx > 0 &&
-      particle.x < minX + particle.radius + HIT_MARGIN
-    ) {
-      hitImpulse += 2 * particle.mass * Math.abs(particle.vx);
-    } else if (
-      previousVx > 0 &&
-      particle.vx < 0 &&
-      particle.x > maxX - particle.radius - HIT_MARGIN
-    ) {
-      hitImpulse += 2 * particle.mass * Math.abs(particle.vx);
-    }
-
-    if (
-      previousVy < 0 &&
-      particle.vy > 0 &&
-      particle.y < minY + particle.radius + HIT_MARGIN
-    ) {
-      hitImpulse += 2 * particle.mass * Math.abs(particle.vy);
-    } else if (
-      previousVy > 0 &&
-      particle.vy < 0 &&
-      particle.y > maxY - particle.radius - HIT_MARGIN
-    ) {
-      hitImpulse += 2 * particle.mass * Math.abs(particle.vy);
-    }
-  }
-
-  system.windowImpulse += hitImpulse;
   system.windowTime += dt;
-  if (system.windowTime >= PRESSURE_WINDOW_SECONDS) {
-    const perimeter = 2 * (system.width + system.height);
-    const sample = system.windowImpulse / (perimeter * system.windowTime);
+  if (system.windowTime + dt / 2 >= PRESSURE_WINDOW_SECONDS) {
+    const wallLength = 2 * system.height;
+    const sample = system.windowImpulse / (wallLength * PRESSURE_WINDOW_SECONDS);
     system.windowImpulse = 0;
-    system.windowTime = 0;
-
-    if (system.warmupSamples > 0) {
-      system.warmupSamples -= 1;
-    } else {
-      system.pressureSamples.push(sample);
-      if (system.pressureSamples.length > PRESSURE_SAMPLE_COUNT) system.pressureSamples.shift();
-      system.pressure =
-        system.pressureSamples.reduce((sum, value) => sum + value, 0) /
-        system.pressureSamples.length;
-    }
+    system.windowTime = Math.max(0, system.windowTime - PRESSURE_WINDOW_SECONDS);
+    system.pressureSamples.push(sample);
+    if (system.pressureSamples.length > PRESSURE_SAMPLE_COUNT) system.pressureSamples.shift();
+    system.pressure =
+      system.pressureSamples.reduce((sum, value) => sum + value, 0) /
+      system.pressureSamples.length;
+    system.graphSamples.push({ pressure: system.pressure, volume: gasVolume(system) });
+    if (system.graphSamples.length > MAX_GRAPH_SAMPLES) system.graphSamples.shift();
   }
 
   system.temperature = meanTemperature(system);
