@@ -1,4 +1,10 @@
+import type { Metadata } from "next";
 import ParticleSim from "@/components/ParticleSim";
+
+export const metadata: Metadata = {
+  title: "Partículas",
+  description: "Pequenas regras criam movimentos surpreendentes.",
+};
 
 export default function Page() {
   return (

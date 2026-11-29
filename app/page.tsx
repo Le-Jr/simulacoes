@@ -1,4 +1,10 @@
+import type { Metadata } from "next";
 import SimCard from "@/components/SimCard";
+
+export const metadata: Metadata = {
+  title: "Simulações",
+  description: "Física e química que surgem das regras.",
+};
 
 type Simulation = {
   title: string;

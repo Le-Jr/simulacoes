@@ -1,4 +1,10 @@
+import type { Metadata } from "next";
 import GasSim from "@/components/GasSim";
+
+export const metadata: Metadata = {
+  title: "O ar empurra",
+  description: "Descubra como o ar exerce pressão em todas as direções.",
+};
 
 export default function Page() {
   return (

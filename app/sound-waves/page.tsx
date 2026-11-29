@@ -1,4 +1,10 @@
+import type { Metadata } from "next";
 import WaveSim from "@/components/WaveSim";
+
+export const metadata: Metadata = {
+  title: "Ondas e som",
+  description: "Acompanhe ondas e entenda como o som se propaga.",
+};
 
 export default function Page() {
   return (

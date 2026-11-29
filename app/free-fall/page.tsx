@@ -1,4 +1,11 @@
+import type { Metadata } from "next";
 import FallScene from "@/components/FallScene";
+
+export const metadata: Metadata = {
+  title: "Queda livre",
+  description:
+    "Escolha o ângulo e a velocidade, lance a bola e veja o alcance mudar.",
+};
 
 export default function Page() {
   return (
