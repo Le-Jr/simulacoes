@@ -34,5 +34,6 @@
 - [x] Fast piston push: temperature rises
 - [ ] 300 K → 600 K, same volume: pressure doubles (±10%)
 - [x] Double the particles: pressure doubles (±10%)
-- [ ] Two chambers, one empty: the divider moves to the empty side
+- [x] Two chambers, one empty: the divider moves to the empty side
+- [x] Equal chambers: divider stays near the middle
 - [x] Remove almost all particles: pressure ≈ 0

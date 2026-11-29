@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import {
   BOX_HEIGHT,
   BOX_WIDTH,
+  DIVIDER_MASS,
   DT,
   MAX_PARTICLES,
   MAX_TEMPERATURE,
@@ -11,14 +12,18 @@ import {
   PARTICLE_STEP,
   PISTON_STEP,
   addParticles,
+  balanceChambers,
   clearGasGraph,
   createGasSystem,
   gasVolume,
+  particlesInChamber,
   removeParticles,
+  setMode as setGasMode,
   setPistonTarget,
   setTemperature,
   step,
   type GasGraphSample,
+  type GasMode,
   type GasSystem,
 } from "@/lib/gas";
 import PressureVolumeGraph from "./PressureVolumeGraph";
@@ -42,14 +47,40 @@ const DIAL_START = Math.PI * 0.75;
 const DIAL_SWEEP = Math.PI * 1.5;
 
 type Panel = {
+  mode: GasMode;
   temperature: number;
   pressure: number;
+  leftPressure: number;
+  rightPressure: number;
   particles: number;
+  leftParticles: number;
+  rightParticles: number;
   targetTemperature: number;
   volume: number;
   pistonX: number;
+  dividerX: number;
   graphSamples: GasGraphSample[];
 };
+
+function panelFromSystem(system: GasSystem): Panel {
+  return {
+    mode: system.mode,
+    temperature: system.temperature,
+    pressure: system.pressure,
+    leftPressure: system.gauges.left.pressure,
+    rightPressure: system.gauges.right.pressure,
+    particles: system.particles.length,
+    leftParticles: particlesInChamber(system, "left"),
+    rightParticles: particlesInChamber(system, "right"),
+    targetTemperature: system.targetTemperature,
+    volume: gasVolume(system),
+    pistonX: system.pistonX,
+    dividerX: system.divider.x,
+    graphSamples: [
+      ...(system.mode === "two" ? system.gauges.left.graphSamples : system.graphSamples),
+    ],
+  };
+}
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
@@ -92,6 +123,18 @@ function drawGas(ctx: CanvasRenderingContext2D, system: GasSystem): void {
       Math.PI * 2,
     );
     ctx.fill();
+  }
+
+  if (system.mode === "two") {
+    const dividerX = VIEW_OFFSET_X + system.divider.x * VIEW_SCALE;
+    const dividerTop = VIEW_OFFSET_Y;
+    const dividerHeight = BOX_HEIGHT * VIEW_SCALE;
+    ctx.fillStyle = "#FFB347";
+    ctx.fillRect(dividerX - 5, dividerTop, 10, dividerHeight);
+    ctx.fillStyle = "#071A14";
+    for (let offset = -1; offset <= 1; offset += 1) {
+      ctx.fillRect(dividerX - 3, dividerTop + dividerHeight / 2 + offset * 12 - 1, 6, 2);
+    }
   }
 
   const targetX = VIEW_OFFSET_X + system.pistonTargetX * VIEW_SCALE;
@@ -163,6 +206,46 @@ function drawDial(ctx: CanvasRenderingContext2D, pressure: number): void {
   ctx.fill();
 }
 
+function PressureDial({ value, label }: { value: number; label?: string }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    setupCanvas(canvas, ctx, DIAL_SIZE, DIAL_SIZE);
+  }, []);
+
+  useEffect(() => {
+    const ctx = canvasRef.current?.getContext("2d");
+    if (ctx) drawDial(ctx, value);
+  }, [value]);
+
+  return (
+    <div className="flex min-w-0 flex-col items-center">
+      {label ? (
+        <p className="font-mono text-xs uppercase tracking-widest text-foreground/70">{label}</p>
+      ) : null}
+      <div className={`relative w-full max-w-[220px] ${label ? "mt-2" : "mt-3 mx-auto"}`}>
+        <canvas
+          ref={canvasRef}
+          role="img"
+          aria-label={`Medidor de pressão${label ? ` ${label.toLowerCase()}` : ""}: ${pressureFormat.format(
+            value,
+          )} unidades`}
+          className="block h-auto w-full"
+        />
+        <div className="pointer-events-none absolute inset-x-0 bottom-5 flex flex-col items-center">
+          <span className="font-mono text-2xl text-primary sm:text-3xl">
+            {pressureFormat.format(value)}
+          </span>
+          <span className="font-mono text-xs tracking-widest text-foreground/70">unid.</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function buttonClass(active: boolean): string {
   return `rounded-lg border px-3 py-2.5 font-mono text-xs tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm ${
     active
@@ -192,30 +275,32 @@ const volumeFormat = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 }
 
 export default function GasSim() {
   const gasCanvasRef = useRef<HTMLCanvasElement>(null);
-  const dialCanvasRef = useRef<HTMLCanvasElement>(null);
   const systemRef = useRef<GasSystem | null>(null);
   const draggingRef = useRef(false);
   const [activePreset, setActivePreset] = useState<number | null>(300);
   const [pistonHover, setPistonHover] = useState(false);
   const [panel, setPanel] = useState<Panel>({
+    mode: "single",
     temperature: 300,
     pressure: 0,
+    leftPressure: 0,
+    rightPressure: 0,
     particles: 150,
+    leftParticles: 150,
+    rightParticles: 0,
     targetTemperature: 300,
     volume: BOX_WIDTH * BOX_HEIGHT,
     pistonX: BOX_WIDTH,
+    dividerX: BOX_WIDTH / 2,
     graphSamples: [],
   });
 
   useEffect(() => {
     const gasCanvas = gasCanvasRef.current;
-    const dialCanvas = dialCanvasRef.current;
     const gasCtx = gasCanvas?.getContext("2d");
-    const dialCtx = dialCanvas?.getContext("2d");
-    if (!gasCanvas || !dialCanvas || !gasCtx || !dialCtx) return;
+    if (!gasCanvas || !gasCtx) return;
 
     setupCanvas(gasCanvas, gasCtx, CANVAS_WIDTH, CANVAS_HEIGHT);
-    setupCanvas(dialCanvas, dialCtx, DIAL_SIZE, DIAL_SIZE);
 
     const system = createGasSystem();
     systemRef.current = system;
@@ -239,19 +324,10 @@ export default function GasSim() {
       if (accumulator > MAX_STEPS_PER_FRAME) accumulator = 0;
 
       drawGas(gasCtx, system);
-      drawDial(dialCtx, system.pressure);
 
       if (now - lastPanelUpdate >= PANEL_INTERVAL_MS) {
         lastPanelUpdate = now;
-        setPanel({
-          temperature: system.temperature,
-          pressure: system.pressure,
-          particles: system.particles.length,
-          targetTemperature: system.targetTemperature,
-          volume: gasVolume(system),
-          pistonX: system.pistonX,
-          graphSamples: [...system.graphSamples],
-        });
+        setPanel(panelFromSystem(system));
       }
 
       frameId = requestAnimationFrame(frame);
@@ -298,6 +374,23 @@ export default function GasSim() {
     setPistonTarget(system, system.pistonTargetX + direction * PISTON_STEP);
   };
 
+  const toggleTwoChambers = () => {
+    const system = systemRef.current;
+    if (!system) return;
+
+    setGasMode(system, system.mode === "two" ? "single" : "two");
+    draggingRef.current = false;
+    setPanel(panelFromSystem(system));
+  };
+
+  const balance = () => {
+    const system = systemRef.current;
+    if (!system) return;
+
+    balanceChambers(system);
+    setPanel(panelFromSystem(system));
+  };
+
   const applyTemperature = (temperature: number) => {
     const system = systemRef.current;
     if (!system) return;
@@ -305,30 +398,23 @@ export default function GasSim() {
     const next = clamp(temperature, MIN_TEMPERATURE, MAX_TEMPERATURE);
     setTemperature(system, next);
     setActivePreset(next === 300 || next === 600 ? next : null);
-    setPanel((current) => ({
-      ...current,
-      temperature: system.temperature,
-      targetTemperature: system.targetTemperature,
-    }));
+    setPanel(panelFromSystem(system));
   };
 
   const pumpParticles = (delta: number) => {
     const system = systemRef.current;
     if (!system) return;
 
-    const count = delta > 0 ? addParticles(system, delta) : removeParticles(system, -delta);
-    setPanel((current) => ({
-      ...current,
-      temperature: system.temperature,
-      particles: count,
-    }));
+    if (delta > 0) addParticles(system, delta);
+    else removeParticles(system, -delta);
+    setPanel(panelFromSystem(system));
   };
 
   const clearGraph = () => {
     const system = systemRef.current;
     if (!system) return;
     clearGasGraph(system);
-    setPanel((current) => ({ ...current, graphSamples: [] }));
+    setPanel(panelFromSystem(system));
   };
 
   const thermometerPercent = clamp((panel.temperature / MAX_TEMPERATURE) * 100, 0, 100);
@@ -341,7 +427,11 @@ export default function GasSim() {
             <canvas
               ref={gasCanvasRef}
               role="img"
-              aria-label={`Caixa com gás e pistão em ${volumeFormat.format(panel.volume)} unidades de volume`}
+              aria-label={
+                panel.mode === "two"
+                  ? `Caixa com gás, pistão e divisória em ${volumeFormat.format(panel.dividerX)} unidades`
+                  : `Caixa com gás e pistão em ${volumeFormat.format(panel.volume)} unidades de volume`
+              }
               className={`block h-auto w-full touch-none rounded-lg ${
                 pistonHover ? "cursor-ew-resize" : "cursor-default"
               }`}
@@ -355,32 +445,75 @@ export default function GasSim() {
             />
           </div>
           <p className="font-mono text-xs leading-relaxed text-foreground/65 sm:text-sm">
-            &gt;_ Arraste o pistão laranja ou use os botões para mudar o volume.
+            &gt;_ Arraste o pistão laranja ou use os botões para mudar o volume. No modo duas
+            câmaras, a divisória se move só com os impactos das partículas.
           </p>
         </div>
 
         <div className="flex flex-col gap-5">
           <div className="card-glow rounded-xl border border-primary/30 bg-surface/50 p-5">
             <h2 className="font-mono text-sm tracking-widest text-secondary">
+              <span className="text-primary">&gt;_</span> Modo
+            </h2>
+            <button
+              type="button"
+              onClick={toggleTwoChambers}
+              aria-pressed={panel.mode === "two"}
+              className={`mt-4 w-full ${buttonClass(panel.mode === "two")}`}
+            >
+              &gt;_ Duas câmaras
+            </button>
+            {panel.mode === "two" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={balance}
+                  className={`mt-2 w-full ${buttonClass(false)}`}
+                >
+                  Equilibrar
+                </button>
+                <p className="mt-3 font-mono text-xs leading-relaxed text-foreground/65">
+                  Massa da divisória: {temperatureFormat.format(DIVIDER_MASS)}× a de uma
+                  partícula. Ela não é arrastada.
+                </p>
+              </>
+            ) : null}
+          </div>
+
+          <div className="card-glow rounded-xl border border-primary/30 bg-surface/50 p-5">
+            <h2 className="font-mono text-sm tracking-widest text-secondary">
               <span className="text-primary">&gt;_</span> Pressão
             </h2>
-            <div className="relative mx-auto mt-3 w-[220px] max-w-full">
-              <canvas
-                ref={dialCanvasRef}
-                role="img"
-                aria-label={`Medidor de pressão: ${pressureFormat.format(panel.pressure)} unidades`}
-                className="block h-auto w-full"
-              />
-              <div className="pointer-events-none absolute inset-x-0 bottom-5 flex flex-col items-center">
-                <span className="font-mono text-3xl text-primary">
-                  {pressureFormat.format(panel.pressure)}
-                </span>
-                <span className="font-mono text-xs tracking-widest text-foreground/70">unid.</span>
+            {panel.mode === "two" ? (
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <PressureDial value={panel.leftPressure} label="Esquerda" />
+                <PressureDial value={panel.rightPressure} label="Direita" />
               </div>
-            </div>
+            ) : (
+              <PressureDial value={panel.pressure} />
+            )}
             <dl className="mt-3 space-y-2">
-              <Reading label="Volume" value={`${volumeFormat.format(panel.volume)} unid.`} />
-              <Reading label="Partículas" value={temperatureFormat.format(panel.particles)} />
+              {panel.mode === "two" ? (
+                <>
+                  <Reading
+                    label="Partículas à esquerda"
+                    value={temperatureFormat.format(panel.leftParticles)}
+                  />
+                  <Reading
+                    label="Partículas à direita"
+                    value={temperatureFormat.format(panel.rightParticles)}
+                  />
+                  <Reading
+                    label="Divisória"
+                    value={`${volumeFormat.format(panel.dividerX)} unid.`}
+                  />
+                </>
+              ) : (
+                <>
+                  <Reading label="Volume" value={`${volumeFormat.format(panel.volume)} unid.`} />
+                  <Reading label="Partículas" value={temperatureFormat.format(panel.particles)} />
+                </>
+              )}
             </dl>
           </div>
 
