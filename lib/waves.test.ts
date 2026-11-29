@@ -2,15 +2,22 @@ import { describe, expect, it } from "vitest";
 import {
   BALL_COUNT,
   DT,
+  DEFAULT_AMPLITUDE,
+  DEFAULT_FREQUENCY,
+  FREQUENCY_MAX,
+  FREQUENCY_MIN,
   HIGHLIGHT_INDEX,
   createWaveSystem,
   displacementAt,
   estimateWavelength,
+  pulseCrossingElapsed,
   pulseElapsed,
   pulseFrontIndex,
+  resonanceFrequency,
   setContinuous,
   startPulse,
   stepWave,
+  type Medium,
   type WaveSystem,
 } from "./waves";
 
@@ -133,5 +140,58 @@ describe("wave shape measurements", () => {
 
     expect(large.peak / small.peak).toBeGreaterThan(2);
     expect(large.wavelength / small.wavelength).toBeCloseTo(1, 1);
+  });
+});
+
+describe("media and crossing stopwatch", () => {
+  function crossingTime(medium: Medium): number {
+    const system = createWaveSystem(1.2, 3, "absorbing", medium);
+    startPulse(system);
+
+    const crossed = advanceUntil(system, () => pulseCrossingElapsed(system) !== null, 4);
+    expect(crossed).toBe(true);
+
+    const crossing = pulseCrossingElapsed(system);
+    if (crossing === null) throw new Error("pulse did not cross the row");
+    return crossing;
+  }
+
+  it("carries a pulse much faster in steel than in air", () => {
+    const air = crossingTime("air");
+    const steel = crossingTime("steel");
+
+    expect(air).toBeGreaterThan(0);
+    expect(steel).toBeGreaterThan(0);
+    expect(air / steel).toBeGreaterThan(3);
+  });
+});
+
+describe("fixed ends resonance", () => {
+  function peakAt(frequency: number): number {
+    const system = createWaveSystem(frequency, 3, "fixed");
+    setContinuous(system, true);
+    advanceTo(system, 12, 13);
+
+    let peak = 0;
+    const limit = Math.round(3 / DT);
+    for (let index = 0; index < limit; index += 1) {
+      stepWave(system, DT);
+      peak = Math.max(peak, Math.abs(displacementAt(system, HIGHLIGHT_INDEX)));
+    }
+    return peak;
+  }
+
+  it("resonates at the predicted frequencies with both ends fixed", () => {
+    const reference = createWaveSystem(DEFAULT_FREQUENCY, DEFAULT_AMPLITUDE, "fixed");
+
+    for (const mode of [5, 7]) {
+      const frequency = resonanceFrequency(reference, mode);
+      expect(frequency).toBeGreaterThan(FREQUENCY_MIN);
+      expect(frequency).toBeLessThan(FREQUENCY_MAX);
+
+      const peak = peakAt(frequency);
+      expect(peakAt(frequency - 0.1)).toBeLessThan(peak / 2);
+      expect(peakAt(frequency + 0.1)).toBeLessThan(peak / 2);
+    }
   });
 });

@@ -8,12 +8,16 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
+  AIR_TEMPERATURE_MAX_C,
+  AIR_TEMPERATURE_MIN_C,
   AMPLITUDE_MAX,
   AMPLITUDE_MIN,
   BALL_COUNT,
   DT,
   DEFAULT_AMPLITUDE,
   DEFAULT_FREQUENCY,
+  DEFAULT_MEDIUM,
+  DEFAULT_TEMPERATURE_C,
   FREQUENCY_MAX,
   FREQUENCY_MIN,
   HIGHLIGHT_INDEX,
@@ -22,16 +26,20 @@ import {
   WORLD_WIDTH,
   createWaveSystem,
   displacementAt,
+  pulseCrossingElapsed,
   pulseElapsed,
   pulseFrontIndex,
   resetWaves,
+  setAirTemperature,
   setAmplitude,
   setContinuous,
   setEndType,
   setFrequency,
+  setMedium as setWaveMedium,
   startPulse,
   stepWave,
   type EndType,
+  type Medium,
   type WaveSystem,
 } from "@/lib/waves";
 
@@ -54,6 +62,7 @@ type ViewPoint = { x: number; y: number };
 
 type Panel = {
   elapsed: number;
+  crossing: number | null;
   highlightDisplacement: number;
   front: number;
 };
@@ -69,9 +78,15 @@ const drawOptions: { value: DrawMode; label: string }[] = [
 ];
 
 const endOptions: { value: EndType; label: string }[] = [
-  { value: "fixed", label: "Fixa" },
+  { value: "fixed", label: "Fixas" },
   { value: "free", label: "Livre" },
   { value: "absorbing", label: "Absorvente" },
+];
+
+const mediumOptions: { value: Medium; label: string }[] = [
+  { value: "air", label: "Ar" },
+  { value: "water", label: "Água" },
+  { value: "steel", label: "Aço" },
 ];
 
 const timeFormat = new Intl.NumberFormat("pt-BR", {
@@ -85,6 +100,9 @@ const displacementFormat = new Intl.NumberFormat("pt-BR", {
 const rulerFormat = new Intl.NumberFormat("pt-BR", {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
+});
+const temperatureFormat = new Intl.NumberFormat("pt-BR", {
+  maximumFractionDigits: 0,
 });
 
 function buttonClass(active: boolean): string {
@@ -223,13 +241,15 @@ function draw(
   ctx.setLineDash([]);
 
   if (system.endType === "fixed") {
-    const last = viewPoint(system, BALL_COUNT - 1, mode);
     ctx.strokeStyle = "rgba(0, 255, 106, 0.55)";
     ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(last.x, last.y - 18);
-    ctx.lineTo(last.x, last.y + 18);
-    ctx.stroke();
+    for (const index of [0, BALL_COUNT - 1]) {
+      const end = viewPoint(system, index, mode);
+      ctx.beginPath();
+      ctx.moveTo(end.x, end.y - 18);
+      ctx.lineTo(end.x, end.y + 18);
+      ctx.stroke();
+    }
   }
 
   ctx.strokeStyle = "rgba(0, 197, 83, 0.8)";
@@ -262,7 +282,7 @@ function draw(
     }
   });
 
-  const source = viewPoint(system, 0, mode);
+  const source = viewPoint(system, system.sourceIndex, mode);
   ctx.fillStyle = "rgba(0, 255, 106, 0.85)";
   ctx.font = `12px ${monoFont}`;
   ctx.textAlign = "center";
@@ -287,9 +307,12 @@ export default function WaveSim() {
   const [rulerHover, setRulerHover] = useState<RulerDrag>(null);
   const [frequency, setFrequencyState] = useState(DEFAULT_FREQUENCY);
   const [amplitude, setAmplitudeState] = useState(DEFAULT_AMPLITUDE);
+  const [medium, setMediumState] = useState<Medium>(DEFAULT_MEDIUM);
+  const [temperatureC, setTemperatureState] = useState(DEFAULT_TEMPERATURE_C);
   const [endType, setEndTypeState] = useState<EndType>("absorbing");
   const [panel, setPanel] = useState<Panel>({
     elapsed: 0,
+    crossing: null,
     highlightDisplacement: 0,
     front: 0,
   });
@@ -338,6 +361,7 @@ export default function WaveSim() {
         lastPanelUpdate = now;
         setPanel({
           elapsed: pulseElapsed(system),
+          crossing: pulseCrossingElapsed(system),
           highlightDisplacement: displacementAt(system, HIGHLIGHT_INDEX),
           front: pulseFrontIndex(system),
         });
@@ -435,6 +459,28 @@ export default function WaveSim() {
     const value = Number(event.target.value);
     setAmplitudeState(value);
     if (systemRef.current) setAmplitude(systemRef.current, value);
+  };
+
+  const restartSource = (system: WaveSystem) => {
+    resetWaves(system);
+    if (continuousRef.current) setContinuous(system, true);
+  };
+
+  const changeMedium = (next: Medium) => {
+    setMediumState(next);
+    const system = systemRef.current;
+    if (!system) return;
+    setWaveMedium(system, next, temperatureC);
+    restartSource(system);
+  };
+
+  const changeTemperature = (event: ChangeEvent<HTMLInputElement>) => {
+    const value = Number(event.target.value);
+    setTemperatureState(value);
+    const system = systemRef.current;
+    if (!system) return;
+    setAirTemperature(system, value);
+    restartSource(system);
   };
 
   const changeEndType = (next: EndType) => {
@@ -536,6 +582,22 @@ export default function WaveSim() {
           </div>
         </div>
 
+        <div className="mt-6">
+          <p className="font-mono text-xs uppercase tracking-widest text-foreground/70">Meio</p>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {mediumOptions.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => changeMedium(option.value)}
+                className={buttonClass(medium === option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="mt-6 space-y-5">
           <label className="block">
             <span className="flex items-baseline justify-between gap-3 font-mono text-xs uppercase tracking-widest text-foreground/70">
@@ -567,10 +629,31 @@ export default function WaveSim() {
               className="mt-3 w-full accent-primary"
             />
           </label>
+          <label className="block">
+            <span className="flex items-baseline justify-between gap-3 font-mono text-xs uppercase tracking-widest text-foreground/70">
+              <span>Temperatura do ar</span>
+              <span className={medium === "air" ? "text-primary" : "text-foreground/50"}>
+                {temperatureFormat.format(temperatureC)} °C
+              </span>
+            </span>
+            <input
+              type="range"
+              min={AIR_TEMPERATURE_MIN_C}
+              max={AIR_TEMPERATURE_MAX_C}
+              step={1}
+              value={temperatureC}
+              disabled={medium !== "air"}
+              onChange={changeTemperature}
+              className="mt-3 w-full accent-primary disabled:cursor-not-allowed disabled:opacity-40"
+            />
+          </label>
+          <p className="font-mono text-xs leading-relaxed text-foreground/55">
+            No ar, o calor reduz a massa e acelera a onda.
+          </p>
         </div>
 
         <div className="mt-6">
-          <p className="font-mono text-xs uppercase tracking-widest text-foreground/70">Fim da fila</p>
+          <p className="font-mono text-xs uppercase tracking-widest text-foreground/70">Contorno</p>
           <div className="mt-2 grid grid-cols-3 gap-2">
             {endOptions.map((option) => (
               <button
@@ -599,7 +682,14 @@ export default function WaveSim() {
             <span className="text-primary">&gt;_</span> Leituras
           </h3>
           <dl className="mt-3 space-y-2">
-            <Reading label="Cronômetro" value={`${timeFormat.format(panel.elapsed)} s`} />
+            <Reading
+              label="Cronômetro"
+              value={
+                panel.crossing === null
+                  ? `${timeFormat.format(panel.elapsed)} s`
+                  : `${timeFormat.format(panel.crossing)} s · ida`
+              }
+            />
             <Reading label="Bola 30" value={`${displacementFormat.format(panel.highlightDisplacement)} u`} />
             <Reading label="Frente" value={`bola ${panel.front}`} />
             <Reading label="Régua" value={`${rulerFormat.format(rulerReading)} u`} />

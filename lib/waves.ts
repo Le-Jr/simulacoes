@@ -16,10 +16,29 @@ export const AMPLITUDE_MAX = 4;
 export const DEFAULT_FREQUENCY = 1.2;
 export const DEFAULT_AMPLITUDE = 3;
 
+export type Medium = "air" | "water" | "steel";
+
+export const DEFAULT_MEDIUM: Medium = "air";
+export const DEFAULT_TEMPERATURE_C = 20;
+export const AIR_TEMPERATURE_MIN_C = -20;
+export const AIR_TEMPERATURE_MAX_C = 50;
+export const MEDIUM_STIFFNESS: Record<Medium, number> = {
+  air: STIFFNESS,
+  water: STIFFNESS * 4,
+  steel: STIFFNESS * 16,
+};
+export const MEDIUM_MASS: Record<Medium, number> = {
+  air: PARTICLE_MASS,
+  water: PARTICLE_MASS,
+  steel: PARTICLE_MASS / 2,
+};
+export const PULSE_TARGET_INDEX = BALL_COUNT - 4;
+
 const LEFT_MARGIN = 45;
 const TAU = Math.PI * 2;
 const MEDIUM_DAMPING = 0.45;
-const ABSORBING_DAMPING = Math.sqrt(STIFFNESS * PARTICLE_MASS);
+const KELVIN_OFFSET = 273.15;
+const PULSE_THRESHOLD = 0.02;
 
 export type EndType = "fixed" | "free" | "absorbing";
 export type SourceMode = "idle" | "continuous" | "pulse";
@@ -36,11 +55,17 @@ export type WaveSystem = World & {
   continuousStart: number;
   pulseStart: number;
   sourceDisplacement: number;
+  medium: Medium;
+  temperatureC: number;
+  stiffness: number;
+  particleMass: number;
+  sourceIndex: number;
+  pulseCrossingTime: number | null;
 };
 
 function makeRule(system: WaveSystem): Rule {
   const rule: Rule = (a: Particle, b: Particle) => ({
-    x: STIFFNESS * (b.x - a.x - SPACING),
+    x: system.stiffness * (b.x - a.x - SPACING),
     y: 0,
   });
 
@@ -57,18 +82,41 @@ function makeRule(system: WaveSystem): Rule {
     const particle = world.particles[last];
     if (!Number.isFinite(particle.mass)) return;
 
-    world.fx[last] -= ABSORBING_DAMPING * particle.vx;
-    world.fy[last] -= ABSORBING_DAMPING * particle.vy;
+    const damping = Math.sqrt(system.stiffness * system.particleMass);
+    world.fx[last] -= damping * particle.vx;
+    world.fy[last] -= damping * particle.vy;
   };
 
   return rule;
+}
+
+function bound(value: number, minimum: number, maximum: number): number {
+  return Math.max(minimum, Math.min(maximum, value));
+}
+
+function massForMedium(medium: Medium, temperatureC: number): number {
+  if (medium !== "air") return MEDIUM_MASS[medium];
+  const temperatureK = Math.max(1, temperatureC + KELVIN_OFFSET);
+  return MEDIUM_MASS.air * ((DEFAULT_TEMPERATURE_C + KELVIN_OFFSET) / temperatureK);
+}
+
+function sourceIndexFor(endType: EndType): number {
+  return endType === "fixed" ? 1 : 0;
 }
 
 export function createWaveSystem(
   frequency = DEFAULT_FREQUENCY,
   amplitude = DEFAULT_AMPLITUDE,
   endType: EndType = "absorbing",
+  medium: Medium = DEFAULT_MEDIUM,
+  temperatureC = DEFAULT_TEMPERATURE_C,
 ): WaveSystem {
+  const boundedTemperature = bound(
+    temperatureC,
+    AIR_TEMPERATURE_MIN_C,
+    AIR_TEMPERATURE_MAX_C,
+  );
+  const particleMass = massForMedium(medium, boundedTemperature);
   const restX = Float64Array.from(
     { length: BALL_COUNT },
     (_, index) => LEFT_MARGIN + index * SPACING,
@@ -78,7 +126,7 @@ export function createWaveSystem(
     y: WORLD_HEIGHT / 2,
     vx: 0,
     vy: 0,
-    mass: PARTICLE_MASS,
+    mass: particleMass,
     radius: BALL_RADIUS,
   }));
   const pairs: Pair[] = Array.from({ length: BALL_COUNT - 1 }, (_, index) => [index, index + 1]);
@@ -101,6 +149,12 @@ export function createWaveSystem(
     continuousStart: 0,
     pulseStart: 0,
     sourceDisplacement: 0,
+    medium,
+    temperatureC: boundedTemperature,
+    stiffness: MEDIUM_STIFFNESS[medium],
+    particleMass,
+    sourceIndex: sourceIndexFor(endType),
+    pulseCrossingTime: null,
   };
 
   system.rule = makeRule(system);
@@ -110,15 +164,48 @@ export function createWaveSystem(
 
 export function setEndType(system: WaveSystem, endType: EndType): void {
   system.endType = endType;
+  system.sourceIndex = sourceIndexFor(endType);
+
+  const first = system.particles[0];
+  first.mass = endType === "fixed" ? Infinity : system.particleMass;
   const last = system.particles[BALL_COUNT - 1];
-  last.mass = endType === "fixed" ? Infinity : PARTICLE_MASS;
+  last.mass = endType === "fixed" ? Infinity : system.particleMass;
 
   if (endType === "fixed") {
-    last.x = system.restX[BALL_COUNT - 1];
-    last.y = WORLD_HEIGHT / 2;
-    last.vx = 0;
-    last.vy = 0;
+    for (const index of [0, BALL_COUNT - 1]) {
+      const particle = system.particles[index];
+      particle.x = system.restX[index];
+      particle.y = WORLD_HEIGHT / 2;
+      particle.vx = 0;
+      particle.vy = 0;
+    }
   }
+}
+
+export function setMedium(
+  system: WaveSystem,
+  medium: Medium,
+  temperatureC = system.temperatureC,
+): void {
+  system.medium = medium;
+  system.temperatureC = bound(temperatureC, AIR_TEMPERATURE_MIN_C, AIR_TEMPERATURE_MAX_C);
+  system.stiffness = MEDIUM_STIFFNESS[medium];
+  system.particleMass = massForMedium(medium, system.temperatureC);
+  system.particles.forEach((particle) => {
+    particle.mass = system.particleMass;
+  });
+  setEndType(system, system.endType);
+}
+
+export function setAirTemperature(system: WaveSystem, temperatureC: number): void {
+  setMedium(system, system.medium, temperatureC);
+}
+
+export function resonanceFrequency(system: WaveSystem, mode: number): number {
+  const segments = system.endType === "fixed" ? BALL_COUNT - 2 : BALL_COUNT - 1;
+  if (!Number.isInteger(mode) || mode < 1 || mode >= segments) return 0;
+  const waveNumber = (mode * Math.PI) / (2 * segments);
+  return (Math.sqrt(system.stiffness / system.particleMass) / Math.PI) * Math.sin(waveNumber);
 }
 
 export function setFrequency(system: WaveSystem, frequency: number): void {
@@ -142,6 +229,7 @@ export function resetWaves(system: WaveSystem): void {
   system.continuousStart = 0;
   system.pulseStart = 0;
   system.sourceDisplacement = 0;
+  system.pulseCrossingTime = null;
   system.sourceMode = "idle";
 }
 
@@ -167,6 +255,10 @@ export function pulseElapsed(system: WaveSystem): number {
   return Math.max(0, system.time - system.pulseStart);
 }
 
+export function pulseCrossingElapsed(system: WaveSystem): number | null {
+  return system.pulseCrossingTime;
+}
+
 export function isPulseActive(system: WaveSystem): boolean {
   return system.sourceMode === "pulse" && pulseElapsed(system) <= 1 / system.frequency;
 }
@@ -186,18 +278,20 @@ function sourceDisplacement(system: WaveSystem): number {
 }
 
 function applyKinematics(system: WaveSystem, displacement: number): void {
-  const source = system.particles[0];
-  source.x = system.restX[0] + displacement;
+  const source = system.particles[system.sourceIndex];
+  source.x = system.restX[system.sourceIndex] + displacement;
   source.y = WORLD_HEIGHT / 2;
   source.vx = 0;
   source.vy = 0;
 
   if (system.endType === "fixed") {
-    const last = system.particles[BALL_COUNT - 1];
-    last.x = system.restX[BALL_COUNT - 1];
-    last.y = WORLD_HEIGHT / 2;
-    last.vx = 0;
-    last.vy = 0;
+    for (const index of [0, BALL_COUNT - 1]) {
+      const particle = system.particles[index];
+      particle.x = system.restX[index];
+      particle.y = WORLD_HEIGHT / 2;
+      particle.vx = 0;
+      particle.vy = 0;
+    }
   }
 }
 
@@ -208,6 +302,14 @@ export function stepWave(system: WaveSystem, dt = DT): void {
   applyKinematics(system, displacement);
   stepWorld(system, system.rule, dt, system.pairs);
   applyKinematics(system, displacement);
+
+  if (
+    system.sourceMode === "pulse" &&
+    system.pulseCrossingTime === null &&
+    pulseFrontIndex(system, PULSE_THRESHOLD) >= PULSE_TARGET_INDEX
+  ) {
+    system.pulseCrossingTime = pulseElapsed(system);
+  }
 }
 
 export function displacementAt(system: WaveSystem, index: number): number {
