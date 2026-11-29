@@ -1,36 +1,61 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Simulações
 
-## Getting Started
+Coleção de simulações interativas de física e química, onde o comportamento visual emerge das regras implementadas em TypeScript.
 
-First, run the development server:
+## Simulações
+
+- **Partículas** (`/particles`) — pequenas regras criam movimentos surpreendentes.
+- **O ar empurra** (`/gas-pressure`) — pressão do ar em todas as direções.
+- **Queda e lançamento** (`/free-fall`) — movimento sob gravidade.
+- **Ondas e som** (`/sound-waves`) — propagação de ondas e som.
+
+Cada simulação possui uma especificação em `specs/<name>.md`.
+
+## Stack
+
+- [Next.js](https://nextjs.org/) 16 (App Router)
+- [React](https://react.dev/) 19
+- [TypeScript](https://www.typescriptlang.org/)
+- [Tailwind CSS](https://tailwindcss.com/) 4
+- [Three.js](https://threejs.org/) (simulações 3D, como queda livre)
+- [Vitest](https://vitest.dev/) (testes)
+
+## Começando
+
+Instale as dependências e inicie o servidor de desenvolvimento:
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Abra [http://localhost:3000](http://localhost:3000) no navegador.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Scripts
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Comando | Descrição |
+| --- | --- |
+| `npm run dev` | Inicia o servidor de desenvolvimento |
+| `npm run build` | Gera o build de produção |
+| `npm run start` | Inicia o servidor de produção |
+| `npm run lint` | Executa o ESLint |
+| `npm run test` | Executa os testes com Vitest |
 
-## Learn More
+## Estrutura
 
-To learn more about Next.js, take a look at the following resources:
+```text
+app/          # Rotas e páginas (uma rota por simulação)
+components/   # Canvas e componentes de UI
+lib/          # Física e lógica pura em TypeScript
+specs/        # Especificações de cada simulação
+public/       # Assets estáticos
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Convenções
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Código e comentários em inglês; texto de tela em português brasileiro.
+- Física em `lib/`, renderização/UI em `components/`.
+- Movimento vem da física, nunca desenhado manualmente.
+- Three.js apenas onde 3D agrega valor; canvas 2D nas demais simulações.
+- Sem novos pacotes npm, a menos que solicitado.
+- Commits no padrão [Conventional Commits](https://www.conventionalcommits.org/).
