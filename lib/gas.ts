@@ -1,6 +1,7 @@
 import { step as stepWorld, type Particle, type Rule, type World } from "./engine";
 
 export const PARTICLE_COUNT = 150;
+export const PARTICLE_STEP = 10;
 export const MAX_PARTICLES = 600;
 export const BOX_WIDTH = 520;
 export const BOX_HEIGHT = 360;
@@ -275,9 +276,9 @@ export function step(system: GasSystem, dt = DT): void {
   system.temperature = meanTemperature(system);
 }
 
-export function duplicateParticles(system: GasSystem): number {
+export function addParticles(system: GasSystem, count: number): number {
   const currentCount = system.particles.length;
-  const additions = Math.min(currentCount, MAX_PARTICLES - currentCount);
+  const additions = clamp(Math.round(count), 0, MAX_PARTICLES - currentCount);
   if (additions <= 0) return currentCount;
 
   const temperature = system.temperature > 0 ? system.temperature : system.targetTemperature;
@@ -310,6 +311,17 @@ export function duplicateParticles(system: GasSystem): number {
   rescaleToTemperature(system, temperature);
   resizeBuffers(system, system.particles.length);
   system.targetTemperature = temperature;
+  system.temperature = meanTemperature(system);
+  resetPressure(system);
+  return system.particles.length;
+}
+
+export function removeParticles(system: GasSystem, count: number): number {
+  const removals = clamp(Math.round(count), 0, system.particles.length);
+  if (removals <= 0) return system.particles.length;
+
+  system.particles.length -= removals;
+  resizeBuffers(system, system.particles.length);
   system.temperature = meanTemperature(system);
   resetPressure(system);
   return system.particles.length;

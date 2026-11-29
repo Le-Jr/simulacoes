@@ -8,11 +8,13 @@ import {
   MAX_PARTICLES,
   MAX_TEMPERATURE,
   MIN_TEMPERATURE,
+  PARTICLE_STEP,
   PISTON_STEP,
+  addParticles,
   clearGasGraph,
   createGasSystem,
-  duplicateParticles,
   gasVolume,
+  removeParticles,
   setPistonTarget,
   setTemperature,
   step,
@@ -162,7 +164,7 @@ function drawDial(ctx: CanvasRenderingContext2D, pressure: number): void {
 }
 
 function buttonClass(active: boolean): string {
-  return `rounded-lg border px-3 py-2.5 font-mono text-xs tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm ${
+  return `rounded-lg border px-3 py-2.5 font-mono text-xs tracking-wide transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm ${
     active
       ? "border-primary bg-primary/15 text-primary"
       : "border-primary/35 bg-background/40 text-foreground/75 hover:border-secondary hover:text-secondary"
@@ -310,11 +312,11 @@ export default function GasSim() {
     }));
   };
 
-  const addParticles = () => {
+  const pumpParticles = (delta: number) => {
     const system = systemRef.current;
     if (!system) return;
 
-    const count = duplicateParticles(system);
+    const count = delta > 0 ? addParticles(system, delta) : removeParticles(system, -delta);
     setPanel((current) => ({
       ...current,
       temperature: system.temperature,
@@ -446,14 +448,36 @@ export default function GasSim() {
                 −50 K
               </button>
             </div>
-            <button
-              type="button"
-              onClick={addParticles}
-              disabled={panel.particles >= MAX_PARTICLES}
-              className="mt-3 w-full rounded-lg border border-primary/35 bg-background/40 px-3 py-2.5 font-mono text-xs tracking-wide text-foreground/75 transition-colors hover:border-secondary hover:text-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
-            >
-              Duplicar partículas
-            </button>
+          </div>
+
+          <div className="card-glow rounded-xl border border-primary/30 bg-surface/50 p-5">
+            <h2 className="font-mono text-sm tracking-widest text-secondary">
+              <span className="text-primary">&gt;_</span> Bomba
+            </h2>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => pumpParticles(PARTICLE_STEP)}
+                disabled={panel.particles >= MAX_PARTICLES}
+                className={buttonClass(false)}
+              >
+                + partículas
+              </button>
+              <button
+                type="button"
+                onClick={() => pumpParticles(-PARTICLE_STEP)}
+                disabled={panel.particles <= 0}
+                className={buttonClass(false)}
+              >
+                − partículas
+              </button>
+            </div>
+            <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-primary/20 pt-3">
+              <span className="text-xs uppercase tracking-widest text-foreground/70">Contador</span>
+              <span aria-live="polite" className="font-mono text-2xl text-primary">
+                {temperatureFormat.format(panel.particles)}
+              </span>
+            </div>
           </div>
 
           <div className="card-glow rounded-xl border border-primary/30 bg-surface/50 p-5">
