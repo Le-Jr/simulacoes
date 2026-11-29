@@ -27,7 +27,6 @@ const simulations: Simulation[] = [
     title: "Ondas e som",
     description: "Acompanhe ondas e entenda como o som se propaga.",
     href: "/sound-waves",
-    badge: "em breve",
   },
 ];
 

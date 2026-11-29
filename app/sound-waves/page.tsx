@@ -1,5 +1,12 @@
-import SimulationPlaceholder from "@/components/SimulationPlaceholder";
+import WaveSim from "@/components/WaveSim";
 
 export default function Page() {
-  return <SimulationPlaceholder title="Ondas e som" />;
+  return (
+    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-5 py-12 sm:px-8 sm:py-16">
+      <h1 className="font-display text-3xl text-primary sm:text-4xl">
+        Ondas e som<span className="cursor-blink">_</span>
+      </h1>
+      <WaveSim />
+    </main>
+  );
 }
