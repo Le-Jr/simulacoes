@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { fitDistance, trajectoryBounds } from "@/lib/camera";
 import {
   DRAG_COEFFICIENTS,
   DT,
@@ -57,6 +58,8 @@ const SIDE_CAMERA_TARGET: [number, number, number] = [25, TARGET_HEIGHT, 0];
 const MIN_DISTANCE = 8;
 const MAX_DISTANCE = 180;
 const MAX_POLAR_ANGLE = Math.PI / 2 - 0.03;
+const CAMERA_FLOOR_Y = 0.35;
+const LANDING_FOCUS_DISTANCE = 18;
 const HEMISPHERE_INTENSITY = 1.4;
 const DIRECTIONAL_INTENSITY = 1.8;
 const LIGHT_POSITION: [number, number, number] = [30, 80, 40];
@@ -121,6 +124,16 @@ const PLANET_LABELS: Record<Planet, string> = {
 
 const PLANET_OPTIONS: Planet[] = ["earth", "moon", "jupiter"];
 
+type CameraMode = "free" | "follow" | "lateral";
+
+const CAMERA_MODE_LABELS: Record<CameraMode, string> = {
+  free: "Livre",
+  follow: "Seguir bola",
+  lateral: "Lateral",
+};
+
+const CAMERA_MODES: CameraMode[] = ["free", "follow", "lateral"];
+
 const PLANET_FLOOR_COLORS: Record<Planet, number> = {
   earth: 0x0d3b2e,
   moon: 0x12362f,
@@ -145,6 +158,7 @@ type Panel = {
   canDrop: boolean;
   canPause: boolean;
   pauseLabel: string;
+  hasLanding: boolean;
   air: boolean;
   mass: number;
   shape: DragShape;
@@ -171,6 +185,7 @@ function panelFromState(state: FallState): Panel {
     canDrop: !state.running && !state.landed,
     canPause: !state.landed && (state.time > 0 || state.running),
     pauseLabel: state.time > 0 && !state.running ? "Continuar" : "Pausar",
+    hasLanding: state.landing !== null,
     air: state.air,
     mass: state.mass,
     shape: state.shape,
@@ -343,8 +358,11 @@ export default function FallScene() {
   const publishRef = useRef<() => void>(() => {});
   const resetClockRef = useRef<() => void>(() => {});
   const resetCameraRef = useRef<() => void>(() => {});
+  const frameTrajectoryRef = useRef<() => void>(() => {});
+  const focusLandingRef = useRef<() => void>(() => {});
   const updateLauncherRef = useRef<(angleDeg: number) => void>(() => {});
   const updatePlanetRef = useRef<(planet: Planet) => void>(() => {});
+  const cameraModeRef = useRef<CameraMode>("free");
   const slowMotionRef = useRef(false);
   const trailRef = useRef(true);
   const angleRef = useRef(DEFAULT_ANGLE);
@@ -361,6 +379,7 @@ export default function FallScene() {
   const [mass, setMass] = useState(DEFAULT_MASS);
   const [shape, setShape] = useState<DragShape>(DEFAULT_SHAPE);
   const [planet, setPlanet] = useState<Planet>("earth");
+  const [cameraMode, setCameraMode] = useState<CameraMode>("free");
   const [panel, setPanel] = useState<Panel>(() =>
     panelFromState(
       createFallState({
@@ -407,15 +426,70 @@ export default function FallScene() {
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(...CAMERA_TARGET);
     controls.enableDamping = true;
+    controls.zoomToCursor = true;
     controls.minDistance = MIN_DISTANCE;
     controls.maxDistance = MAX_DISTANCE;
     controls.maxPolarAngle = MAX_POLAR_ANGLE;
     controls.update();
 
-    resetCameraRef.current = () => {
+    const cameraOffset = new THREE.Vector3();
+    const cameraDirection = new THREE.Vector3();
+    const followTarget = new THREE.Vector3();
+
+    const clampCameraAboveFloor = () => {
+      if (camera.position.y >= CAMERA_FLOOR_Y) return;
+      cameraOffset.copy(camera.position).sub(controls.target);
+      camera.position.y = CAMERA_FLOOR_Y;
+      if (camera.position.y <= controls.target.y) {
+        camera.position.y = controls.target.y + 0.1;
+      }
+      if (cameraOffset.lengthSq() > 0.0001) {
+        camera.position.copy(controls.target).add(cameraOffset);
+      }
+    };
+
+    const applySideView = () => {
       camera.position.set(...SIDE_CAMERA_POSITION);
       controls.target.set(...SIDE_CAMERA_TARGET);
       controls.update();
+      clampCameraAboveFloor();
+    };
+
+    resetCameraRef.current = () => {
+      cameraModeRef.current = "lateral";
+      setCameraMode("lateral");
+      applySideView();
+    };
+
+    frameTrajectoryRef.current = () => {
+      const bounds = trajectoryBounds(state.trailPoints, state.landing);
+      const centerX = (bounds.min.x + bounds.max.x) / 2;
+      const centerY = Math.max((bounds.min.y + bounds.max.y) / 2, BALL_RADIUS);
+      const distance = Math.max(
+        MIN_DISTANCE,
+        Math.min(MAX_DISTANCE, fitDistance(bounds, CAMERA_FOV, camera.aspect)),
+      );
+      cameraDirection.copy(camera.position).sub(controls.target);
+      if (cameraDirection.lengthSq() < 0.0001) cameraDirection.set(0, 0.25, 1);
+      cameraDirection.normalize();
+      controls.target.set(centerX, centerY, 0);
+      camera.position.copy(controls.target).addScaledVector(cameraDirection, distance);
+      clampCameraAboveFloor();
+      controls.update();
+      clampCameraAboveFloor();
+    };
+
+    focusLandingRef.current = () => {
+      const landing = state.landing;
+      if (!landing) return;
+      cameraDirection.copy(camera.position).sub(controls.target);
+      if (cameraDirection.lengthSq() < 0.0001) cameraDirection.set(0, 0.35, 1);
+      cameraDirection.normalize();
+      controls.target.set(landing.x, Math.max(landing.y, BALL_RADIUS), 0);
+      camera.position.copy(controls.target).addScaledVector(cameraDirection, LANDING_FOCUS_DISTANCE);
+      clampCameraAboveFloor();
+      controls.update();
+      clampCameraAboveFloor();
     };
 
     scene.add(new THREE.HemisphereLight(COLORS.text, COLORS.panel, HEMISPHERE_INTENSITY));
@@ -634,7 +708,14 @@ export default function FallScene() {
         setArrow(verticalArrow, arrowOrigin, arrowDirection, 0, state.vy);
       }
 
+      if (cameraModeRef.current === "follow") {
+        followTarget.set(state.x, state.height + BALL_RADIUS, 0);
+        camera.position.add(followTarget.sub(controls.target));
+        controls.target.copy(ball.position);
+      }
+
       controls.update();
+      clampCameraAboveFloor();
       renderer.render(scene, camera);
 
       if (now - lastPanelUpdate >= PANEL_INTERVAL_MS) {
@@ -675,6 +756,8 @@ export default function FallScene() {
       publishRef.current = () => {};
       resetClockRef.current = () => {};
       resetCameraRef.current = () => {};
+      frameTrajectoryRef.current = () => {};
+      focusLandingRef.current = () => {};
       updateLauncherRef.current = () => {};
       updatePlanetRef.current = () => {};
     };
@@ -704,6 +787,22 @@ export default function FallScene() {
 
   const handleSideView = () => {
     resetCameraRef.current();
+  };
+
+  const handleCameraMode = (mode: CameraMode) => {
+    cameraModeRef.current = mode;
+    setCameraMode(mode);
+    if (mode === "lateral") {
+      resetCameraRef.current();
+    }
+  };
+
+  const handleFrameTrajectory = () => {
+    frameTrajectoryRef.current();
+  };
+
+  const handleFocusLanding = () => {
+    focusLandingRef.current();
   };
 
   const handleSlowMotion = (event: ChangeEvent<HTMLInputElement>) => {
@@ -890,7 +989,7 @@ export default function FallScene() {
             disabled={!panel.canDrop}
             className={`${buttonClass(true)} col-span-2`}
           >
-            Lançar
+            Lan��ar
           </button>
           <button
             type="button"
@@ -906,10 +1005,38 @@ export default function FallScene() {
           <button
             type="button"
             onClick={handleSideView}
-            className={`${buttonClass(false)} col-span-2`}
+            className={buttonClass(false)}
           >
             Vista lateral
           </button>
+          <button type="button" onClick={handleFrameTrajectory} className={buttonClass(false)}>
+            Enquadrar
+          </button>
+          <button
+            type="button"
+            onClick={handleFocusLanding}
+            disabled={!panel.hasLanding}
+            className={buttonClass(false)}
+          >
+            Ponto de queda
+          </button>
+        </div>
+
+        <div className="mt-4 border-t border-primary/20 pt-4">
+          <span className="font-mono text-xs text-foreground/80">Cǽmera</span>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {CAMERA_MODES.map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => handleCameraMode(mode)}
+                aria-pressed={cameraMode === mode}
+                className={buttonClass(cameraMode === mode)}
+              >
+                {CAMERA_MODE_LABELS[mode]}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="mt-4 grid gap-3 border-t border-primary/20 pt-4">
