@@ -1,5 +1,5 @@
-import { compact, computeForces, step as stepWorld } from "@/lib/engine";
-import type { Pair, PairForce, Particle, Rule, World } from "@/lib/engine";
+import { compact, step as stepWorld } from "./engine";
+import type { Pair, PairForce, Particle, Rule, World } from "./engine";
 
 export type { Particle } from "@/lib/engine";
 
@@ -10,9 +10,8 @@ export type System = {
   width: number;
   height: number;
   sigma: number;
-  epsilon: number;
+  attraction: number;
   cutoff: number;
-  freeSurfaceY: number;
   cellWidth: number;
   cellHeight: number;
   cellsX: number;
@@ -27,6 +26,8 @@ export type System = {
   vaporCount: number;
   evaporated: number;
   removedByWind: number;
+  energySupplied: number;
+  random: () => number;
 };
 
 export const PARTICLE_COUNT = 200;
@@ -45,47 +46,62 @@ export const GIANT_RADIUS_FACTOR = 8;
 export const GIANT_MASS_FACTOR = 50;
 
 const SIGMA = 1;
-const EPSILON = 1;
+const EPSILON = 0.25;
 const CUTOFF_FACTOR = 2.5;
-const MIN_DISTANCE_FACTOR = 0.85;
-const MAX_FORCE = 250;
+const MIN_DISTANCE_FACTOR = 0.9;
 const VAPOR_NEIGHBOR_RADIUS_FACTOR = 1.2;
-const LATTICE_SPACING = 2 ** (1 / 6) * SIGMA;
-const ROW_SPACING = (LATTICE_SPACING * Math.sqrt(3)) / 2;
+const VAPOR_SURFACE_OFFSET = 1.5;
+const INITIAL_FILL_FRACTION = 0.68;
+const INITIAL_SEPARATION_FACTOR = 0.8;
+const PLACEMENT_ATTEMPTS = 240;
 const WALL_PADDING = 0.6;
 const INITIAL_TEMPERATURE = 0.9;
-const COLUMNS = 14;
+const GIANT_Y_FACTOR = 0.42;
+const GIANT_WALL_PADDING = 1.5;
+const LATENT_HEAT = 0.02;
 
-function ljPotential(r: number, sigma: number): number {
+function ljPotential(r: number, sigma: number, attraction: number): number {
   const sr2 = (sigma * sigma) / (r * r);
   const sr6 = sr2 * sr2 * sr2;
-  return 4 * EPSILON * (sr6 * sr6 - sr6);
+  return 4 * EPSILON * (sr6 * sr6 - attraction * sr6);
 }
 
-function ljForce(r: number, sigma: number): number {
+function ljForce(r: number, sigma: number, attraction: number): number {
   const sr2 = (sigma * sigma) / (r * r);
   const sr6 = sr2 * sr2 * sr2;
-  return ((24 * EPSILON) / r) * (2 * sr6 * sr6 - sr6);
+  return ((24 * EPSILON) / r) * (2 * sr6 * sr6 - attraction * sr6);
 }
 
-const POTENTIAL_AT_CUTOFF = ljPotential(CUTOFF_FACTOR * SIGMA, SIGMA);
-const FORCE_AT_CUTOFF = ljForce(CUTOFF_FACTOR * SIGMA, SIGMA);
-
-export function pairPotential(r: number, epsilon = 1, sigma = SIGMA): number {
-  const cutoff = CUTOFF_FACTOR * sigma;
-  if (r >= cutoff) return 0;
-  const distance = Math.max(r, MIN_DISTANCE_FACTOR * sigma);
-  return epsilon * (
-    ljPotential(distance, sigma) - POTENTIAL_AT_CUTOFF +
-    (FORCE_AT_CUTOFF / sigma) * (distance - cutoff)
-  );
+function coreDistance(sigma: number): number {
+  return MIN_DISTANCE_FACTOR * sigma;
 }
 
-export function pairForce(r: number, epsilon = 1, sigma = SIGMA): number {
-  const cutoff = CUTOFF_FACTOR * sigma;
+function cutoffDistance(sigma: number): number {
+  return CUTOFF_FACTOR * sigma;
+}
+
+export function pairPotential(r: number, attraction = 1, sigma = SIGMA): number {
+  const cutoff = cutoffDistance(sigma);
   if (r >= cutoff) return 0;
-  const distance = Math.max(r, MIN_DISTANCE_FACTOR * sigma);
-  return epsilon * (ljForce(distance, sigma) - FORCE_AT_CUTOFF / sigma);
+
+  const core = coreDistance(sigma);
+  const distance = Math.max(r, core);
+  const forceAtCutoff = ljForce(cutoff, sigma, attraction);
+  const shifted =
+    ljPotential(distance, sigma, attraction) -
+    ljPotential(cutoff, sigma, attraction) +
+    forceAtCutoff * (distance - cutoff);
+
+  if (r >= core) return shifted;
+  return shifted + (ljForce(core, sigma, attraction) - forceAtCutoff) * (core - r);
+}
+
+export function pairForce(r: number, attraction = 1, sigma = SIGMA): number {
+  const cutoff = cutoffDistance(sigma);
+  if (r >= cutoff) return 0;
+
+  const distance = Math.max(r, coreDistance(sigma));
+  return ljForce(distance, sigma, attraction) - ljForce(cutoff, sigma, attraction);
 }
 
 function gaussian(random: () => number): number {
@@ -93,28 +109,122 @@ function gaussian(random: () => number): number {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * random());
 }
 
+function dynamicSurfaceY(system: System): number {
+  const heights: number[] = [];
+  for (let i = 0; i < system.particles.length; i += 1) {
+    if (i !== system.giantIndex) heights.push(system.particles[i].y);
+  }
+  if (heights.length === 0) return system.height;
+
+  heights.sort((a, b) => a - b);
+  const middle = Math.floor(heights.length / 2);
+  return heights.length % 2 === 0 ? (heights[middle - 1] + heights[middle]) / 2 : heights[middle];
+}
+
+function coolLiquid(system: System, amount: number): void {
+  const liquid: number[] = [];
+  let energy = 0;
+  for (let i = 0; i < system.particles.length; i += 1) {
+    if (system.vapor[i] === 1) continue;
+    const particle = system.particles[i];
+    liquid.push(i);
+    energy += 0.5 * particle.mass * (particle.vx * particle.vx + particle.vy * particle.vy);
+  }
+
+  const removable = Math.max(0, energy - liquid.length * MIN_TEMPERATURE);
+  const removed = Math.min(amount, removable);
+  if (removed <= 0 || energy <= 0) return;
+
+  const factor = Math.sqrt((energy - removed) / energy);
+  for (const index of liquid) {
+    system.particles[index].vx *= factor;
+    system.particles[index].vy *= factor;
+  }
+}
+
+function updateVaporFlags(system: System, countEvaporation: boolean): void {
+  const { vapor, previousVapor, closeNeighborCounts, particles } = system;
+  const surfaceY = dynamicSurfaceY(system) - VAPOR_SURFACE_OFFSET;
+  let vaporCount = 0;
+  let newVaporCount = 0;
+
+  for (let i = 0; i < particles.length; i += 1) {
+    const isVapor = closeNeighborCounts[i] === 0 && particles[i].y < surfaceY ? 1 : 0;
+    if (countEvaporation && isVapor === 1 && previousVapor[i] === 0) {
+      system.evaporated += 1;
+      newVaporCount += 1;
+    }
+    vapor[i] = isVapor;
+    previousVapor[i] = isVapor;
+    vaporCount += isVapor;
+  }
+
+  system.vaporCount = vaporCount;
+  if (countEvaporation && newVaporCount > 0) {
+    coolLiquid(system, newVaporCount * LATENT_HEAT);
+  }
+}
+
+export function refreshVapor(system: System): void {
+  const { particles } = system;
+  system.closeNeighborCounts.fill(0);
+
+  for (let i = 0; i < particles.length; i += 1) {
+    for (let j = i + 1; j < particles.length; j += 1) {
+      const dx = particles[i].x - particles[j].x;
+      const dy = particles[i].y - particles[j].y;
+      const neighborRadius = VAPOR_NEIGHBOR_RADIUS_FACTOR * (particles[i].radius + particles[j].radius);
+      if (dx * dx + dy * dy >= neighborRadius * neighborRadius) continue;
+      if (system.closeNeighborCounts[i] < 255) system.closeNeighborCounts[i] += 1;
+      if (system.closeNeighborCounts[j] < 255) system.closeNeighborCounts[j] += 1;
+    }
+  }
+
+  updateVaporFlags(system, false);
+}
+
 export function createSystem(
   count = PARTICLE_COUNT,
   width = BOX_WIDTH,
   height = BOX_HEIGHT,
   random: () => number = Math.random,
-  epsilon = 1,
+  attraction = 1,
 ): System {
   const particles: Particle[] = [];
   const velocityScale = Math.sqrt(INITIAL_TEMPERATURE);
-  const rows = Math.ceil(count / COLUMNS);
-  const freeSurfaceY = height - WALL_PADDING - (rows - 1) * ROW_SPACING;
+  const minX = WALL_PADDING;
+  const maxX = width - WALL_PADDING;
+  const minY = height - WALL_PADDING - (height - 2 * WALL_PADDING) * INITIAL_FILL_FRACTION;
+  const maxY = height - WALL_PADDING;
+  const minDistance = SIGMA * INITIAL_SEPARATION_FACTOR;
+  const minDistanceSquared = minDistance * minDistance;
   let meanVx = 0;
   let meanVy = 0;
 
-  for (let index = 0; index < count; index++) {
-    const column = index % COLUMNS;
-    const row = Math.floor(index / COLUMNS);
+  for (let index = 0; index < count; index += 1) {
+    let x = minX + random() * (maxX - minX);
+    let y = minY + random() * (maxY - minY);
+
+    for (let attempt = 0; attempt < PLACEMENT_ATTEMPTS; attempt += 1) {
+      const candidateX = minX + random() * (maxX - minX);
+      const candidateY = minY + random() * (maxY - minY);
+      const separated = particles.every((particle) => {
+        const dx = particle.x - candidateX;
+        const dy = particle.y - candidateY;
+        return dx * dx + dy * dy >= minDistanceSquared;
+      });
+      if (separated) {
+        x = candidateX;
+        y = candidateY;
+        break;
+      }
+    }
+
     const vx = gaussian(random) * velocityScale;
     const vy = gaussian(random) * velocityScale;
     particles.push({
-      x: WALL_PADDING + column * LATTICE_SPACING + (row % 2) * (LATTICE_SPACING / 2) + (random() - 0.5) * 0.1,
-      y: height - WALL_PADDING - row * ROW_SPACING + (random() - 0.5) * 0.1,
+      x,
+      y,
       vx,
       vy,
       mass: 1,
@@ -124,25 +234,25 @@ export function createSystem(
     meanVy += vy;
   }
 
-  meanVx /= count;
-  meanVy /= count;
-  for (const particle of particles) {
-    particle.vx -= meanVx;
-    particle.vy -= meanVy;
+  if (count > 0) {
+    meanVx /= count;
+    meanVy /= count;
+    for (const particle of particles) {
+      particle.vx -= meanVx;
+      particle.vy -= meanVy;
+    }
   }
 
-  const cutoff = CUTOFF_FACTOR * SIGMA;
+  const cutoff = cutoffDistance(SIGMA);
   const cellsX = Math.max(1, Math.floor(width / cutoff));
   const cellsY = Math.max(1, Math.floor(height / cutoff));
-
-  return {
+  const system: System = {
     particles,
     width,
     height,
     sigma: SIGMA,
-    epsilon,
+    attraction,
     cutoff,
-    freeSurfaceY,
     cellWidth: width / cellsX,
     cellHeight: height / cellsY,
     cellsX,
@@ -157,30 +267,35 @@ export function createSystem(
     vaporCount: 0,
     evaporated: 0,
     removedByWind: 0,
+    energySupplied: 0,
+    random,
   };
+
+  refreshVapor(system);
+  return system;
 }
 
-function makeRule(system: System, mode: Mode, wind: boolean): Rule {
+function makeRule(system: System, wind: boolean): Rule {
   const pairRule = (a: Particle, b: Particle, i: number, j: number): PairForce => {
     const dx = a.x - b.x;
     const dy = a.y - b.y;
     const distanceSquared = dx * dx + dy * dy;
     const pairSigma = a.radius + b.radius;
-    const cutoff = CUTOFF_FACTOR * pairSigma;
+    const cutoff = cutoffDistance(pairSigma);
     if (distanceSquared >= cutoff * cutoff) return { x: 0, y: 0, potential: 0 };
 
     const neighborRadius = VAPOR_NEIGHBOR_RADIUS_FACTOR * pairSigma;
     if (distanceSquared < neighborRadius * neighborRadius) {
-      system.closeNeighborCounts[i] += 1;
-      system.closeNeighborCounts[j] += 1;
+      if (system.closeNeighborCounts[i] < 255) system.closeNeighborCounts[i] += 1;
+      if (system.closeNeighborCounts[j] < 255) system.closeNeighborCounts[j] += 1;
     }
 
-    const r = Math.max(Math.sqrt(distanceSquared), MIN_DISTANCE_FACTOR * pairSigma);
-    const magnitude = Math.min(pairForce(r, system.epsilon, pairSigma), MAX_FORCE) / r;
+    const r = Math.max(Math.sqrt(distanceSquared), Number.EPSILON);
+    const magnitude = pairForce(r, system.attraction, pairSigma) / r;
     return {
       x: magnitude * dx,
       y: magnitude * dy,
-      potential: pairPotential(r, system.epsilon, pairSigma),
+      potential: pairPotential(r, system.attraction, pairSigma),
     };
   };
 
@@ -193,34 +308,13 @@ function makeRule(system: System, mode: Mode, wind: boolean): Rule {
       if (system.giantIndex < 0) return [];
       const giant = system.giantIndex;
       const pairs: Pair[] = [];
-      for (let j = 0; j < world.particles.length; j++) {
+      for (let j = 0; j < world.particles.length; j += 1) {
         if (j !== giant) pairs.push([giant, j]);
       }
       return pairs;
     },
-    afterForces: (world: World): void => {
-      let vaporCount = 0;
-      for (let i = 0; i < world.particles.length; i++) {
-        const isVapor =
-          system.closeNeighborCounts[i] === 0 && world.particles[i].y < system.freeSurfaceY ? 1 : 0;
-        system.vapor[i] = isVapor;
-        vaporCount += isVapor;
-      }
-      system.vaporCount = vaporCount;
-    },
-    velocityFactor: (_world: World, dt: number): number => {
-      const { vapor, previousVapor } = system;
-      for (let i = 0; i < vapor.length; i++) {
-        if (vapor[i] && !previousVapor[i]) system.evaporated += 1;
-        previousVapor[i] = vapor[i];
-      }
-
-      const temperature = meanTemperature(system);
-      if (mode === "off" || temperature <= 0) return 1;
-      const coolingRate = mode === "cool" ? COOL_PER_TIME : FAST_COOL_PER_TIME;
-      const change = (mode === "heat" ? HEAT_PER_TIME : -coolingRate) * dt;
-      const target = Math.max(MIN_TEMPERATURE, temperature + change);
-      return Math.sqrt(target / temperature);
+    afterForces: (): void => {
+      updateVaporFlags(system, true);
     },
     shouldRemove: (_world: World, i: number, nextY: number): boolean =>
       wind && system.vapor[i] === 1 && nextY < system.particles[i].radius,
@@ -239,16 +333,77 @@ function makeRule(system: System, mode: Mode, wind: boolean): Rule {
   });
 }
 
+function setKineticEnergy(system: System, target: number): number {
+  const current = kineticEnergy(system);
+  if (current <= Number.EPSILON) {
+    const massSum = system.particles.reduce((sum, particle) => sum + particle.mass, 0);
+    if (massSum <= 0 || target <= 0) return 0;
+    const speed = Math.sqrt((2 * target) / massSum);
+    for (const particle of system.particles) {
+      const angle = system.random() * 2 * Math.PI;
+      particle.vx = Math.cos(angle) * speed;
+      particle.vy = Math.sin(angle) * speed;
+    }
+    return kineticEnergy(system);
+  }
+
+  const factor = Math.sqrt(Math.max(0, target) / current);
+  for (const particle of system.particles) {
+    particle.vx *= factor;
+    particle.vy *= factor;
+  }
+  return kineticEnergy(system);
+}
+
+function controlTemperature(system: System, mode: Mode, dt: number): void {
+  const count = system.particles.length;
+  if (count === 0 || mode === "off") return;
+
+  const current = kineticEnergy(system);
+  if (mode === "heat") {
+    const next = setKineticEnergy(system, current + count * HEAT_PER_TIME * dt);
+    system.energySupplied += Math.max(0, next - current);
+    return;
+  }
+
+  const rate = mode === "fastCool" ? FAST_COOL_PER_TIME : COOL_PER_TIME;
+  const floor = count * MIN_TEMPERATURE;
+  const removable = Math.max(0, current - floor);
+  setKineticEnergy(system, current - Math.min(count * rate * dt, removable));
+}
+
+export function setTemperature(system: System, temperature: number): void {
+  setKineticEnergy(system, temperature * system.particles.length);
+}
+
+export function step(system: System, dt: number, mode: Mode = "off", wind = false): void {
+  stepWorld(system, makeRule(system, wind), dt);
+  controlTemperature(system, mode, dt);
+}
+
+export function setAttraction(system: System, value: number): void {
+  system.attraction = value;
+}
+
+export function resetEnergySupplied(system: System): void {
+  system.energySupplied = 0;
+}
+
 export function setGiant(system: System, enabled: boolean): void {
   if (enabled && system.giantIndex < 0) {
-    const radius = (SIGMA / 2) * GIANT_RADIUS_FACTOR;
+    const radius = (system.sigma / 2) * GIANT_RADIUS_FACTOR;
     const index = system.particles.length;
+    const x = Math.min(
+      system.width - radius - GIANT_WALL_PADDING,
+      Math.max(radius + GIANT_WALL_PADDING, system.width / 2),
+    );
+    const y = Math.min(
+      system.height - radius - GIANT_WALL_PADDING,
+      Math.max(radius + GIANT_WALL_PADDING, system.height * GIANT_Y_FACTOR),
+    );
     system.particles.push({
-      x: system.width / 2,
-      y: Math.min(
-        system.height - radius - 1.5,
-        Math.max(radius + 1.5, system.freeSurfaceY - radius - 0.5),
-      ),
+      x,
+      y,
       vx: 0,
       vy: 0,
       mass: GIANT_MASS_FACTOR,
@@ -272,17 +427,15 @@ export function setGiant(system: System, enabled: boolean): void {
     system.vapor = vapor;
     system.previousVapor = previousVapor;
     system.giantIndex = index;
+    refreshVapor(system);
     return;
   }
 
   if (!enabled && system.giantIndex >= 0) {
-    compact(system, [system.giantIndex], makeRule(system, "off", false));
+    compact(system, [system.giantIndex], makeRule(system, false));
     system.giantIndex = -1;
+    refreshVapor(system);
   }
-}
-
-export function step(system: System, dt: number, mode: Mode, wind = false): void {
-  stepWorld(system, makeRule(system, mode, wind), dt);
 }
 
 export function kineticEnergy(system: System): number {
@@ -293,6 +446,32 @@ export function kineticEnergy(system: System): number {
   return energy;
 }
 
+export function potentialEnergy(system: System): number {
+  let energy = 0;
+  for (let i = 0; i < system.particles.length; i += 1) {
+    for (let j = i + 1; j < system.particles.length; j += 1) {
+      const a = system.particles[i];
+      const b = system.particles[j];
+      const pairSigma = a.radius + b.radius;
+      const cutoff = cutoffDistance(pairSigma);
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      const distanceSquared = dx * dx + dy * dy;
+      if (distanceSquared >= cutoff * cutoff) continue;
+      energy += pairPotential(
+        Math.max(Math.sqrt(distanceSquared), Number.EPSILON),
+        system.attraction,
+        pairSigma,
+      );
+    }
+  }
+  return energy;
+}
+
+export function totalEnergy(system: System): number {
+  return kineticEnergy(system) + potentialEnergy(system);
+}
+
 export function meanTemperature(system: System): number {
   return system.particles.length > 0 ? kineticEnergy(system) / system.particles.length : 0;
 }
@@ -300,7 +479,7 @@ export function meanTemperature(system: System): number {
 export function meanLiquidTemperature(system: System): number {
   let energy = 0;
   let count = 0;
-  for (let i = 0; i < system.particles.length; i++) {
+  for (let i = 0; i < system.particles.length; i += 1) {
     if (system.vapor[i]) continue;
     const particle = system.particles[i];
     energy += 0.5 * particle.mass * (particle.vx * particle.vx + particle.vy * particle.vy);
@@ -309,6 +488,27 @@ export function meanLiquidTemperature(system: System): number {
   return count > 0 ? energy / count : 0;
 }
 
-export function totalEnergy(system: System): number {
-  return kineticEnergy(system) + computeForces(system, makeRule(system, "off", false));
+export function crystalOrder(system: System): number {
+  const nearestDistances: number[] = [];
+
+  for (let i = 0; i < system.particles.length; i += 1) {
+    if (i === system.giantIndex) continue;
+    let nearest = Number.POSITIVE_INFINITY;
+    for (let j = 0; j < system.particles.length; j += 1) {
+      if (j === i || j === system.giantIndex) continue;
+      const dx = system.particles[j].x - system.particles[i].x;
+      const dy = system.particles[j].y - system.particles[i].y;
+      const distanceSquared = dx * dx + dy * dy;
+      if (distanceSquared < nearest) nearest = distanceSquared;
+    }
+    if (Number.isFinite(nearest)) nearestDistances.push(Math.sqrt(nearest));
+  }
+
+  if (nearestDistances.length === 0) return 0;
+  const mean = nearestDistances.reduce((sum, distance) => sum + distance, 0) / nearestDistances.length;
+  if (mean <= 0) return 0;
+  const variance =
+    nearestDistances.reduce((sum, distance) => sum + (distance - mean) ** 2, 0) /
+    nearestDistances.length;
+  return 1 / (1 + Math.sqrt(variance) / mean);
 }

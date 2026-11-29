@@ -7,13 +7,14 @@ import {
   BOX_HEIGHT,
   BOX_WIDTH,
   DT,
-  HEAT_PER_TIME,
   MAX_ATTRACTION,
   MIN_ATTRACTION,
   TEMP_SCALE,
   createSystem,
   meanLiquidTemperature,
   meanTemperature,
+  resetEnergySupplied,
+  setAttraction,
   setGiant,
   step,
   totalEnergy,
@@ -155,7 +156,7 @@ export default function ParticleSim() {
   const giantRef = useRef(false);
   const [mode, setMode] = useState<Mode>("off");
   const [wind, setWind] = useState(false);
-  const [attraction, setAttraction] = useState(1);
+  const [attraction, setAttractionValue] = useState(1);
   const [paused, setPaused] = useState(false);
   const [slowMotion, setSlowMotion] = useState(false);
   const [giant, setGiantEnabled] = useState(false);
@@ -168,7 +169,6 @@ export default function ParticleSim() {
     removed: 0,
   });
   const [graphSamples, setGraphSamples] = useState<GraphSample[]>([]);
-  const energySuppliedRef = useRef(0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -182,7 +182,6 @@ export default function ParticleSim() {
 
     const system = createSystem();
     systemRef.current = system;
-    energySuppliedRef.current = 0;
     setGraphSamples([]);
 
     let frameId = 0;
@@ -203,9 +202,6 @@ export default function ParticleSim() {
 
         let steps = 0;
         while (accumulator >= 1 && steps < MAX_STEPS_PER_FRAME) {
-          if (modeRef.current === "heat") {
-            energySuppliedRef.current += system.particles.length * HEAT_PER_TIME * DT;
-          }
           step(system, DT, modeRef.current, windRef.current);
           accumulator -= 1;
           steps += 1;
@@ -230,7 +226,7 @@ export default function ParticleSim() {
         if (stepped && modeRef.current === "heat") {
           setGraphSamples((previous) => [
             ...previous,
-            { energy: energySuppliedRef.current, temperature },
+            { energy: system.energySupplied, temperature },
           ]);
         }
       }
@@ -252,7 +248,7 @@ export default function ParticleSim() {
   };
 
   const clearGraph = () => {
-    energySuppliedRef.current = 0;
+    if (systemRef.current) resetEnergySupplied(systemRef.current);
     setGraphSamples([]);
   };
 
@@ -284,8 +280,8 @@ export default function ParticleSim() {
 
   const changeAttraction = (value: number) => {
     attractionRef.current = value;
-    setAttraction(value);
-    if (systemRef.current) systemRef.current.epsilon = value;
+    setAttractionValue(value);
+    if (systemRef.current) setAttraction(systemRef.current, value);
     clearGraph();
   };
 
@@ -451,7 +447,7 @@ export default function ParticleSim() {
           </dl>
           <p className="mt-4 text-xs leading-relaxed text-foreground/60">
             T é a agitação média das partículas. Líquido conta só as que têm vizinhos; vapor são
-            partículas isoladas acima do líquido.
+            partículas isoladas.
           </p>
         </div>
       </div>
