@@ -83,3 +83,55 @@ describe("sound waves", () => {
     expect(high.wavelength / low.wavelength).toBeCloseTo(0.5, 1);
   });
 });
+
+describe("wave shape measurements", () => {
+  function measureWavelengthFor(frequency: number): number {
+    const system = createWaveSystem(frequency, 3, "absorbing");
+    setContinuous(system, true);
+
+    const arrived = advanceUntil(
+      system,
+      () => Math.abs(displacementAt(system, FRONT_INDEX)) > 0.05,
+    );
+    expect(arrived).toBe(true);
+
+    return estimateWavelength(system, WAVELENGTH_FROM, WAVELENGTH_TO);
+  }
+
+  function measureAmplitude(amplitude: number) {
+    const system = createWaveSystem(1.2, amplitude, "absorbing");
+    setContinuous(system, true);
+
+    const threshold = amplitude * 0.05;
+    const arrived = advanceUntil(
+      system,
+      () => Math.abs(displacementAt(system, FRONT_INDEX)) > threshold,
+    );
+    expect(arrived).toBe(true);
+
+    advanceTo(system, system.time + 0.5);
+    let peak = 0;
+    for (let index = WAVELENGTH_FROM; index <= WAVELENGTH_TO; index += 1) {
+      peak = Math.max(peak, Math.abs(displacementAt(system, index)));
+    }
+
+    return { peak, wavelength: estimateWavelength(system, WAVELENGTH_FROM, WAVELENGTH_TO) };
+  }
+
+  it("halves the wavelength when the frequency doubles", () => {
+    const low = measureWavelengthFor(1.2);
+    const high = measureWavelengthFor(2.4);
+
+    expect(low).toBeGreaterThan(0);
+    expect(high).toBeGreaterThan(0);
+    expect(high / low).toBeCloseTo(0.5, 1);
+  });
+
+  it("increases motion but keeps the wavelength when amplitude grows", () => {
+    const small = measureAmplitude(1);
+    const large = measureAmplitude(3);
+
+    expect(large.peak / small.peak).toBeGreaterThan(2);
+    expect(large.wavelength / small.wavelength).toBeCloseTo(1, 1);
+  });
+});

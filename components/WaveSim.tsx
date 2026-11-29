@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   AMPLITUDE_MAX,
   AMPLITUDE_MIN,
@@ -11,6 +17,7 @@ import {
   FREQUENCY_MAX,
   FREQUENCY_MIN,
   HIGHLIGHT_INDEX,
+  SPACING,
   WORLD_HEIGHT,
   WORLD_WIDTH,
   createWaveSystem,
@@ -34,6 +41,16 @@ const PANEL_INTERVAL_MS = 100;
 const TAU = Math.PI * 2;
 const SPRING_SEGMENTS = 4;
 const SPRING_HEIGHT = 3;
+const RULER_MIN_SPAN = SPACING * 2;
+const RULER_HIT_ZONE = 16;
+const RULER_TOP = 30;
+const RULER_BOTTOM = WORLD_HEIGHT - 30;
+const RULER_LABEL_Y = 18;
+
+type DrawMode = "side" | "curve";
+type Ruler = { start: number; end: number };
+type RulerDrag = "start" | "end" | "ruler" | null;
+type ViewPoint = { x: number; y: number };
 
 type Panel = {
   elapsed: number;
@@ -45,6 +62,11 @@ type ReadingProps = {
   label: string;
   value: string;
 };
+
+const drawOptions: { value: DrawMode; label: string }[] = [
+  { value: "side", label: "Lado a lado" },
+  { value: "curve", label: "Curva" },
+];
 
 const endOptions: { value: EndType; label: string }[] = [
   { value: "fixed", label: "Fixa" },
@@ -59,6 +81,10 @@ const timeFormat = new Intl.NumberFormat("pt-BR", {
 const displacementFormat = new Intl.NumberFormat("pt-BR", {
   minimumFractionDigits: 3,
   maximumFractionDigits: 3,
+});
+const rulerFormat = new Intl.NumberFormat("pt-BR", {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
 });
 
 function buttonClass(active: boolean): string {
@@ -76,6 +102,35 @@ function Reading({ label, value }: ReadingProps) {
       <dd className="font-mono text-lg text-foreground">{value}</dd>
     </div>
   );
+}
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.max(minimum, Math.min(maximum, value));
+}
+
+function worldXFromPointer(canvas: HTMLCanvasElement, clientX: number): number {
+  const rect = canvas.getBoundingClientRect();
+  return ((clientX - rect.left) / rect.width) * WORLD_WIDTH;
+}
+
+function nearestRulerHandle(ruler: Ruler, x: number): RulerDrag {
+  const startDistance = Math.abs(x - ruler.start);
+  const endDistance = Math.abs(x - ruler.end);
+  if (Math.min(startDistance, endDistance) <= RULER_HIT_ZONE) {
+    return startDistance <= endDistance ? "start" : "end";
+  }
+  if (x > Math.min(ruler.start, ruler.end) && x < Math.max(ruler.start, ruler.end)) {
+    return "ruler";
+  }
+  return null;
+}
+
+function viewPoint(system: WaveSystem, index: number, mode: DrawMode): ViewPoint {
+  const particle = system.particles[index];
+  if (mode === "curve") {
+    return { x: system.restX[index], y: WORLD_HEIGHT / 2 + displacementAt(system, index) };
+  }
+  return { x: particle.x, y: particle.y };
 }
 
 function drawSpring(
@@ -98,7 +153,57 @@ function drawSpring(
   ctx.stroke();
 }
 
-function draw(ctx: CanvasRenderingContext2D, system: WaveSystem, monoFont: string): void {
+function drawRuler(
+  ctx: CanvasRenderingContext2D,
+  ruler: Ruler,
+  hover: RulerDrag,
+  monoFont: string,
+): void {
+  ctx.save();
+  ctx.strokeStyle = "#FFB347";
+  ctx.fillStyle = "#FFB347";
+  ctx.lineWidth = hover === "ruler" ? 3 : 2;
+  ctx.setLineDash([5, 5]);
+  for (const x of [ruler.start, ruler.end]) {
+    ctx.beginPath();
+    ctx.moveTo(x, RULER_TOP);
+    ctx.lineTo(x, RULER_BOTTOM);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  ctx.moveTo(ruler.start, RULER_TOP);
+  ctx.lineTo(ruler.end, RULER_TOP);
+  ctx.stroke();
+
+  for (const [handle, x] of [
+    ["start", ruler.start],
+    ["end", ruler.end],
+  ] as const) {
+    const size = hover === handle ? 9 : 7;
+    ctx.fillRect(x - size / 2, RULER_TOP - size / 2, size, size);
+  }
+
+  const label = `λ ${rulerFormat.format(Math.abs(ruler.end - ruler.start))} u`;
+  const middle = (ruler.start + ruler.end) / 2;
+  ctx.font = `12px ${monoFont}`;
+  ctx.textAlign = "center";
+  const labelWidth = ctx.measureText(label).width;
+  ctx.fillStyle = "#071A14";
+  ctx.fillRect(middle - labelWidth / 2 - 6, RULER_LABEL_Y - 13, labelWidth + 12, 18);
+  ctx.fillStyle = "#FFB347";
+  ctx.fillText(label, middle, RULER_LABEL_Y);
+  ctx.restore();
+}
+
+function draw(
+  ctx: CanvasRenderingContext2D,
+  system: WaveSystem,
+  monoFont: string,
+  mode: DrawMode,
+  ruler: Ruler,
+  rulerHover: RulerDrag,
+): void {
   ctx.fillStyle = "#071A14";
   ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
@@ -118,7 +223,7 @@ function draw(ctx: CanvasRenderingContext2D, system: WaveSystem, monoFont: strin
   ctx.setLineDash([]);
 
   if (system.endType === "fixed") {
-    const last = system.particles[BALL_COUNT - 1];
+    const last = viewPoint(system, BALL_COUNT - 1, mode);
     ctx.strokeStyle = "rgba(0, 255, 106, 0.55)";
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -131,12 +236,13 @@ function draw(ctx: CanvasRenderingContext2D, system: WaveSystem, monoFont: strin
   ctx.lineWidth = 1.5;
   ctx.lineJoin = "round";
   for (let index = 0; index < BALL_COUNT - 1; index += 1) {
-    const first = system.particles[index];
-    const second = system.particles[index + 1];
+    const first = viewPoint(system, index, mode);
+    const second = viewPoint(system, index + 1, mode);
     drawSpring(ctx, first.x, first.y, second.x, second.y);
   }
 
   system.particles.forEach((particle, index) => {
+    const point = viewPoint(system, index, mode);
     const highlighted = index === HIGHLIGHT_INDEX;
     ctx.fillStyle = index === 0 ? "#00FF6A" : highlighted ? "#FFB347" : "#F5F7EF";
     if (highlighted) {
@@ -145,7 +251,7 @@ function draw(ctx: CanvasRenderingContext2D, system: WaveSystem, monoFont: strin
     }
 
     ctx.beginPath();
-    ctx.arc(particle.x, particle.y, particle.radius + (highlighted ? 1 : 0), 0, TAU);
+    ctx.arc(point.x, point.y, particle.radius + (highlighted ? 1 : 0), 0, TAU);
     ctx.fill();
     ctx.shadowBlur = 0;
 
@@ -156,11 +262,12 @@ function draw(ctx: CanvasRenderingContext2D, system: WaveSystem, monoFont: strin
     }
   });
 
-  const source = system.particles[0];
+  const source = viewPoint(system, 0, mode);
   ctx.fillStyle = "rgba(0, 255, 106, 0.85)";
   ctx.font = `12px ${monoFont}`;
   ctx.textAlign = "center";
   ctx.fillText("fonte", source.x, source.y - 16);
+  drawRuler(ctx, ruler, rulerHover, monoFont);
 }
 
 export default function WaveSim() {
@@ -168,8 +275,16 @@ export default function WaveSim() {
   const systemRef = useRef<WaveSystem | null>(null);
   const continuousRef = useRef(true);
   const pausedRef = useRef(false);
+  const drawModeRef = useRef<DrawMode>("side");
+  const rulerRef = useRef<Ruler>({ start: 95, end: 345 });
+  const rulerDragRef = useRef<RulerDrag>(null);
+  const rulerDragOffsetRef = useRef(0);
+  const rulerHoverRef = useRef<RulerDrag>(null);
   const [continuous, setContinuousSource] = useState(true);
   const [paused, setPaused] = useState(false);
+  const [drawMode, setDrawModeState] = useState<DrawMode>("side");
+  const [rulerReading, setRulerReading] = useState(250);
+  const [rulerHover, setRulerHover] = useState<RulerDrag>(null);
   const [frequency, setFrequencyState] = useState(DEFAULT_FREQUENCY);
   const [amplitude, setAmplitudeState] = useState(DEFAULT_AMPLITUDE);
   const [endType, setEndTypeState] = useState<EndType>("absorbing");
@@ -193,6 +308,8 @@ export default function WaveSim() {
       getComputedStyle(canvas).getPropertyValue("--font-mono").trim() || "monospace";
     const system = createWaveSystem();
     systemRef.current = system;
+    rulerRef.current = { start: system.restX[5], end: system.restX[30] };
+    setRulerReading(system.restX[30] - system.restX[5]);
     setContinuous(system, true);
 
     let frameId = 0;
@@ -215,7 +332,7 @@ export default function WaveSim() {
         if (accumulator > MAX_STEPS_PER_FRAME) accumulator = 0;
       }
 
-      draw(ctx, system, monoFont);
+      draw(ctx, system, monoFont, drawModeRef.current, rulerRef.current, rulerHoverRef.current);
 
       if (now - lastPanelUpdate >= PANEL_INTERVAL_MS) {
         lastPanelUpdate = now;
@@ -235,6 +352,75 @@ export default function WaveSim() {
       systemRef.current = null;
     };
   }, []);
+
+  const changeDrawMode = (next: DrawMode) => {
+    drawModeRef.current = next;
+    setDrawModeState(next);
+  };
+
+  const updateRulerFromPointer = (target: Exclude<RulerDrag, null>, x: number) => {
+    const system = systemRef.current;
+    if (!system) return;
+
+    const minimum = system.restX[0];
+    const maximum = system.restX[BALL_COUNT - 1];
+    const current = rulerRef.current;
+
+    if (target === "start") {
+      rulerRef.current = {
+        ...current,
+        start: clamp(x, minimum, current.end - RULER_MIN_SPAN),
+      };
+    } else if (target === "end") {
+      rulerRef.current = {
+        ...current,
+        end: clamp(x, current.start + RULER_MIN_SPAN, maximum),
+      };
+    } else {
+      const span = current.end - current.start;
+      const start = clamp(x - rulerDragOffsetRef.current, minimum, maximum - span);
+      rulerRef.current = { start, end: start + span };
+    }
+
+    setRulerReading(rulerRef.current.end - rulerRef.current.start);
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!systemRef.current) return;
+    const x = worldXFromPointer(event.currentTarget, event.clientX);
+    const target = nearestRulerHandle(rulerRef.current, x);
+    if (!target) return;
+
+    rulerDragRef.current = target;
+    rulerDragOffsetRef.current = target === "ruler" ? x - rulerRef.current.start : 0;
+    rulerHoverRef.current = target;
+    setRulerHover(target);
+    event.currentTarget.setPointerCapture(event.pointerId);
+    updateRulerFromPointer(target, x);
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const x = worldXFromPointer(event.currentTarget, event.clientX);
+    if (rulerDragRef.current) {
+      updateRulerFromPointer(rulerDragRef.current, x);
+      return;
+    }
+
+    const target = nearestRulerHandle(rulerRef.current, x);
+    if (target !== rulerHoverRef.current) {
+      rulerHoverRef.current = target;
+      setRulerHover(target);
+    }
+  };
+
+  const handlePointerEnd = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (rulerDragRef.current && event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    rulerDragRef.current = null;
+    rulerHoverRef.current = null;
+    setRulerHover(null);
+  };
 
   const changeFrequency = (event: ChangeEvent<HTMLInputElement>) => {
     const value = Number(event.target.value);
@@ -295,11 +481,24 @@ export default function WaveSim() {
         <canvas
           ref={canvasRef}
           role="img"
-          aria-label="Fileira de bolas ligadas por molas; a bola destacada oscila quando a onda passa"
-          className="block h-auto w-full rounded-lg border border-primary/25 bg-background"
+          aria-label={`Fileira de bolas ligadas por molas; a bola destacada oscila quando a onda passa; régua medindo ${rulerFormat.format(rulerReading)} unidades`}
+          className={`block h-auto w-full touch-none rounded-lg border border-primary/25 bg-background ${
+            rulerHover ? "cursor-ew-resize" : "cursor-default"
+          }`}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          onPointerLeave={() => {
+            if (!rulerDragRef.current) {
+              rulerHoverRef.current = null;
+              setRulerHover(null);
+            }
+          }}
         />
         <p className="mt-4 font-mono text-xs leading-relaxed text-foreground/65">
-          Cada bola só vai e volta. Quem atravessa a fila é a perturbação.
+          Cada bola só vai e volta. Quem atravessa a fila é a perturbação. Arraste as marcas laranjas
+          da régua para medir o comprimento de onda.
         </p>
       </section>
 
@@ -319,6 +518,22 @@ export default function WaveSim() {
           <button type="button" onClick={toggleContinuousSource} className={buttonClass(continuous)}>
             Fonte contínua
           </button>
+        </div>
+
+        <div className="mt-6">
+          <p className="font-mono text-xs uppercase tracking-widest text-foreground/70">Desenho</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {drawOptions.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => changeDrawMode(option.value)}
+                className={buttonClass(drawMode === option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="mt-6 space-y-5">
@@ -387,6 +602,7 @@ export default function WaveSim() {
             <Reading label="Cronômetro" value={`${timeFormat.format(panel.elapsed)} s`} />
             <Reading label="Bola 30" value={`${displacementFormat.format(panel.highlightDisplacement)} u`} />
             <Reading label="Frente" value={`bola ${panel.front}`} />
+            <Reading label="Régua" value={`${rulerFormat.format(rulerReading)} u`} />
           </dl>
         </div>
       </aside>
